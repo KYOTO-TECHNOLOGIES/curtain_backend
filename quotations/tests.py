@@ -9,7 +9,14 @@ from decimal import Decimal
 from users.models import Role, User
 from customers.models import Customer
 from appointments.models import Appointment, AppointmentLocation
-from catalog.models import WorkType, FabricType, Model as CatalogModel, CatalogItem, MotorType
+from catalog.models import (
+    WorkType,
+    FabricType,
+    Model as CatalogModel,
+    CatalogItem,
+    MotorType,
+    ChargeTemplate,
+)
 from .models import Quotation, QuotationArea, QuotationSurface, SurfaceSpec
 
 User = get_user_model()
@@ -170,6 +177,70 @@ class TestHelperMixin:
         return quotation
 
 
+class SurfaceSpecCatalogPricingTests(TestCase, TestHelperMixin):
+    def test_catalog_prices_override_client_rates_and_include_selected_charges(self):
+        work_type = self.create_work_type(features={
+            'motor': True,
+            'charges': True,
+            'images': False,
+            'draw': True,
+            'pelmet': True,
+        })
+        catalog = self.create_catalog_data(work_type)
+        work_type.motors.add(catalog['motor_type'])
+        charges = [
+            ChargeTemplate.objects.create(name='Motor fitting', kind='motorized', unit='m', price='10'),
+            ChargeTemplate.objects.create(name='Alexa', kind='alexa', unit='flat', price='50'),
+            ChargeTemplate.objects.create(name='Pelmet', kind='pelmet', unit='m', price='90'),
+            ChargeTemplate.objects.create(name='Delivery', kind='other', unit='flat', price='25'),
+        ]
+        work_type.charges.add(*charges)
+        quotation = Quotation.objects.create(
+            customer=self.create_customer(),
+            appointment=None,
+            work_type=work_type,
+            valid_until=timezone.now().date() + timedelta(days=30),
+        )
+        area = QuotationArea.objects.create(
+            quotation=quotation, area_type='Room', display_name='Room'
+        )
+        surface = QuotationSurface.objects.create(
+            area=area,
+            surface_name='Window',
+            surface_type='window_curtain_path',
+            width_cm=200,
+            height_cm=300,
+        )
+        spec = SurfaceSpec.objects.create(
+            surface=surface,
+            fabric_type=catalog['fabric_type'],
+            model=catalog['model'],
+            catalog_item=catalog['catalog_item'],
+            unit_price_per_m2='1',
+            motor_control_type='motorized',
+            motor_type=catalog['motor_type'],
+            motor_price_per_unit='1',
+            selected_charge_ids=[charge.id for charge in charges],
+            smart_integration=True,
+            alexa_quantity=2,
+            alexa_unit_price='1',
+            pelmet_enabled=True,
+            pelmet_width_cm=200,
+            pelmet_price_per_metre='1',
+            addon_label='Client supplied',
+            addon_amount='999',
+        )
+
+        self.assertEqual(spec.unit_price_per_m2, Decimal('120.00'))
+        self.assertEqual(spec.motor_price_per_unit, Decimal('180.00'))
+        self.assertEqual(spec.manual_control_total, Decimal('20.00'))
+        self.assertEqual(spec.alexa_total, Decimal('100.00'))
+        self.assertEqual(spec.pelmet_total, Decimal('180.00'))
+        self.assertEqual(spec.addon_label, 'Delivery')
+        self.assertEqual(spec.addon_amount, Decimal('25.00'))
+        self.assertEqual(spec.line_item_total, Decimal('2125.00'))
+
+
 class QuotationAPITestCase(APITestCase, TestHelperMixin):
     """Test cases for Quotation API endpoints"""
     
@@ -234,8 +305,8 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['id'], self.quotation.id)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['id'], self.quotation.id)
     
     def test_list_quotations_with_filters(self):
         """Test listing quotations with filters"""
@@ -245,17 +316,17 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         # Filter by status
         response = self.client.get(url, {'status': 'draft'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         
         # Filter by customer
         response = self.client.get(url, {'customer': self.customer.id})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         
         # Filter by quote type
         response = self.client.get(url, {'quote_type': 'b2c'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     def test_list_quotations_with_search(self):
         """Test searching quotations"""
@@ -265,20 +336,22 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         # Search by customer name
         response = self.client.get(url, {'search': 'Mariam'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         
         # Search by quotation ID
         response = self.client.get(url, {'search': self.quotation.id})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     # ----- Create Tests -----
     def test_create_quotation(self):
-        """Test creating a new quotation"""
+        """Test creating a new quotation marks appointment as quoted"""
         self.authenticate_admin()
         url = reverse('quotation-list')
         
         catalog = self.create_catalog_data(self.work_type)
+        self.appointment.status = 'scheduled'
+        self.appointment.save()
         
         data = {
             'customer': self.customer.id,
@@ -333,6 +406,8 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         self.assertIn('areas', response.data)
         self.assertEqual(len(response.data['areas']), 1)
         self.assertEqual(len(response.data['areas'][0]['surfaces']), 1)
+        self.appointment.refresh_from_db()
+        self.assertEqual(self.appointment.status, 'quoted')
     
     def test_create_quotation_without_areas(self):
         """Test creating quotation without areas"""
@@ -473,7 +548,9 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         self.assertEqual(response.data['sent_via'], 'email')
     
     def test_update_status_to_accepted(self):
-        """Test updating quotation status to accepted"""
+        """Test updating quotation status to accepted creates order + invoice"""
+        from orders.models import Invoice, Order
+
         self.authenticate_admin()
         
         # First set to sent
@@ -487,6 +564,13 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], 'accepted')
         self.assertIsNotNone(response.data['accepted_date'])
+
+        order = Order.objects.get(quotation=self.quotation)
+        invoice = Invoice.objects.get(order=order)
+        self.assertEqual(order.customer_id, self.quotation.customer_id)
+        self.assertEqual(invoice.total_amount, self.quotation.total)
+        self.assertEqual(response.data['order_id'], order.id)
+        self.assertEqual(response.data['invoice_id'], invoice.id)
     
     def test_update_status_to_cancelled(self):
         """Test updating quotation status to cancelled"""
@@ -544,7 +628,9 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         self.assertIsNotNone(response.data['sent_date'])
     
     def test_accept_quotation(self):
-        """Test accepting a quotation"""
+        """Test accepting a quotation creates order + invoice"""
+        from orders.models import Invoice, Order
+
         self.authenticate_admin()
         
         # First set to sent
@@ -557,6 +643,13 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], 'accepted')
         self.assertIsNotNone(response.data['accepted_date'])
+
+        order = Order.objects.get(quotation=self.quotation)
+        invoice = Invoice.objects.get(order=order)
+        self.assertEqual(response.data['order_id'], order.id)
+        self.assertEqual(response.data['invoice_id'], invoice.id)
+        self.assertEqual(invoice.total_amount, self.quotation.total)
+        self.assertEqual(invoice.status, 'draft')
     
     def test_cancel_quotation(self):
         """Test cancelling a quotation"""
@@ -682,7 +775,7 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     def test_salesman_can_create_quotation(self):
         """Test salesman can create quotation"""
@@ -702,6 +795,63 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
         
         response = self.client.post(url, data, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_quotation_rejects_motor_not_included_on_work_type(self):
+        """A work type with selected motors only accepts those motors."""
+        self.authenticate_admin()
+        included = self.catalog['motor_type']
+        other = MotorType.objects.create(name='Chinese Battery Motor', price_per_m2='120.00')
+        self.work_type.features = {
+            'motor': True,
+            'charges': True,
+            'images': True,
+            'draw': False,
+            'pelmet': True,
+        }
+        self.work_type.save(update_fields=['features'])
+        self.work_type.motors.add(included)
+
+        appointment = self.create_appointment(
+            customer=self.customer,
+            title='Motor inclusion check',
+            appointment_date=timezone.now().date() + timedelta(days=5),
+        )
+        url = reverse('quotation-list')
+        payload = {
+            'customer': self.customer.id,
+            'appointment': appointment.id,
+            'work_type': self.work_type.id,
+            'status': 'draft',
+            'quote_type': 'b2c',
+            'valid_until': (timezone.now().date() + timedelta(days=30)).isoformat(),
+            'areas_data': [
+                {
+                    'area_type': 'Living Room',
+                    'display_name': 'Living Room',
+                    'surfaces': [
+                        {
+                            'surface_name': 'Window 01',
+                            'surface_type': 'window_curtain_path',
+                            'width_cm': 200,
+                            'height_cm': 200,
+                            'opening_direction': 'one_way',
+                            'spec': {
+                                'motor_control_type': 'motorized',
+                                'motor_type': other.id,
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+
+        rejected = self.client.post(url, payload, format='json')
+        self.assertEqual(rejected.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('areas_data', rejected.data)
+
+        payload['areas_data'][0]['surfaces'][0]['spec']['motor_type'] = included.id
+        accepted = self.client.post(url, payload, format='json')
+        self.assertEqual(accepted.status_code, status.HTTP_201_CREATED, accepted.data)
 
 
 class QuotationModelTest(TestCase, TestHelperMixin):

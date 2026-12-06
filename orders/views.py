@@ -55,30 +55,36 @@ class OrderViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        params = self.request.query_params
         
-        # Filter by status
-        status_filter = self.request.query_params.get('status')
+        status_filter = params.get('status')
         if status_filter:
             queryset = queryset.filter(order_status=status_filter)
         
-        # Filter by customer
-        customer = self.request.query_params.get('customer')
+        customer = params.get('customer')
         if customer:
             queryset = queryset.filter(customer_id=customer)
         
-        # Filter by quotation
-        quotation = self.request.query_params.get('quotation')
+        quotation = params.get('quotation')
         if quotation:
             queryset = queryset.filter(quotation_id=quotation)
+
+        date_from = params.get('date_from')
+        if date_from:
+            queryset = queryset.filter(created_at__date__gte=date_from)
+        date_to = params.get('date_to')
+        if date_to:
+            queryset = queryset.filter(created_at__date__lte=date_to)
         
-        # Search
-        search = self.request.query_params.get('search', '')
+        search = params.get('search', '')
         if search:
             queryset = queryset.filter(
                 Q(id__icontains=search) |
+                Q(quotation__id__icontains=search) |
                 Q(customer__first_name__icontains=search) |
                 Q(customer__last_name__icontains=search) |
-                Q(customer__phone__icontains=search)
+                Q(customer__phone__icontains=search) |
+                Q(customer__email__icontains=search)
             )
         
         return queryset.order_by('-created_at')
@@ -234,33 +240,35 @@ class InvoiceViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        params = self.request.query_params
         
-        # Filter by status
-        status_filter = self.request.query_params.get('status')
+        status_filter = params.get('status')
         if status_filter:
             queryset = queryset.filter(status=status_filter)
         
-        # Filter by customer
-        customer = self.request.query_params.get('customer')
+        customer = params.get('customer')
         if customer:
             queryset = queryset.filter(customer_id=customer)
+
+        order = params.get('order')
+        if order:
+            queryset = queryset.filter(order_id=order)
         
-        # Filter by date range
-        date_from = self.request.query_params.get('date_from')
+        date_from = params.get('date_from')
         if date_from:
             queryset = queryset.filter(issued_date__gte=date_from)
-        date_to = self.request.query_params.get('date_to')
+        date_to = params.get('date_to')
         if date_to:
             queryset = queryset.filter(issued_date__lte=date_to)
         
-        # Search
-        search = self.request.query_params.get('search', '')
+        search = params.get('search', '')
         if search:
             queryset = queryset.filter(
                 Q(id__icontains=search) |
                 Q(customer__first_name__icontains=search) |
                 Q(customer__last_name__icontains=search) |
-                Q(customer__phone__icontains=search)
+                Q(customer__phone__icontains=search) |
+                Q(customer__email__icontains=search)
             )
         
         return queryset.order_by('-issued_date')
@@ -451,24 +459,37 @@ class PaymentViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        params = self.request.query_params
         
-        # Filter by invoice
-        invoice = self.request.query_params.get('invoice')
+        invoice = params.get('invoice')
         if invoice:
             queryset = queryset.filter(invoice_id=invoice)
+
+        customer = params.get('customer')
+        if customer:
+            queryset = queryset.filter(invoice__customer_id=customer)
         
-        # Filter by method
-        method = self.request.query_params.get('method')
+        method = params.get('method')
         if method:
             queryset = queryset.filter(method=method)
         
-        # Filter by date range
-        date_from = self.request.query_params.get('date_from')
+        date_from = params.get('date_from')
         if date_from:
             queryset = queryset.filter(payment_date__gte=date_from)
-        date_to = self.request.query_params.get('date_to')
+        date_to = params.get('date_to')
         if date_to:
             queryset = queryset.filter(payment_date__lte=date_to)
+
+        search = params.get('search', '')
+        if search:
+            queryset = queryset.filter(
+                Q(reference__icontains=search) |
+                Q(notes__icontains=search) |
+                Q(invoice__id__icontains=search) |
+                Q(invoice__customer__first_name__icontains=search) |
+                Q(invoice__customer__last_name__icontains=search) |
+                Q(invoice__customer__phone__icontains=search)
+            )
         
         return queryset.order_by('-payment_date')
     

@@ -11,13 +11,15 @@ class Appointment(models.Model):
         ('repair', 'Repair'),
     ]
     STATUS_CHOICES = [
-        ('pending', 'Pending'),
-        ('scheduled', 'Scheduled'),
-        ('in_progress', 'In Progress'),
-        ('completed', 'Completed'),
-        ('cancelled', 'Cancelled'),
-        ('rescheduled', 'Rescheduled'),
+        ('pending', 'Pending'),          # waiting to be scheduled
+        ('scheduled', 'Scheduled'),      # scheduled / assigned
+        ('rescheduled', 'Rescheduled'),  # date/time changed
+        ('cancelled', 'Cancelled'),      # customer/user cancelled
+        ('quoted', 'Quoted'),            # quotation created for this appointment
     ]
+
+    # Statuses that may be overwritten automatically by system actions
+    AUTO_MUTABLE_STATUSES = ('pending', 'scheduled', 'rescheduled', 'quoted')
 
     id = models.CharField(max_length=20, primary_key=True)  # e.g., APT-1001
     customer = models.ForeignKey('customers.Customer', on_delete=models.CASCADE, related_name='appointments')

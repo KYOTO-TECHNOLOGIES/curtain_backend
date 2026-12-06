@@ -280,8 +280,8 @@ class OrderAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['quotation_id'], self.quotation.id)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['quotation_id'], self.quotation.id)
     
     def test_list_orders_with_filters(self):
         """Test listing orders with filters"""
@@ -291,12 +291,12 @@ class OrderAPITestCase(APITestCase, TestHelperMixin):
         # Filter by status
         response = self.client.get(url, {'status': 'pending_production'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         
         # Filter by customer
         response = self.client.get(url, {'customer': self.customer.id})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     # ----- Order Create Tests -----
     def test_create_order(self):
@@ -506,8 +506,8 @@ class InvoiceAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['id'], self.invoice.id)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['id'], self.invoice.id)
     
     def test_list_invoices_with_filters(self):
         """Test listing invoices with filters"""
@@ -517,12 +517,12 @@ class InvoiceAPITestCase(APITestCase, TestHelperMixin):
         # Filter by status
         response = self.client.get(url, {'status': 'sent'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         
         # Filter by customer
         response = self.client.get(url, {'customer': self.customer.id})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     # ----- Invoice Create Tests -----
     def test_create_invoice(self):
@@ -752,8 +752,8 @@ class PaymentAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['invoice_number'], self.invoice.id)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['invoice_number'], self.invoice.id)
     
     def test_list_payments_with_filters(self):
         """Test listing payments with filters"""
@@ -763,12 +763,12 @@ class PaymentAPITestCase(APITestCase, TestHelperMixin):
         # Filter by invoice
         response = self.client.get(url, {'invoice': self.invoice.id})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         
         # Filter by method
         response = self.client.get(url, {'method': 'bank_transfer'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     # ----- Payment Create Tests -----
     def test_create_payment(self):

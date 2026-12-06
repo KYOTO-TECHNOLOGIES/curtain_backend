@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from .models import Appointment, AppointmentLocation
 from customers.models import Customer
@@ -12,6 +13,11 @@ from .serializers import (
     AppointmentCreateUpdateSerializer,
     AppointmentStatusUpdateSerializer,
     AppointmentAssignSerializer
+)
+from .services import (
+    mark_appointment_cancelled,
+    mark_appointment_rescheduled,
+    mark_appointment_scheduled,
 )
 
 
@@ -29,28 +35,45 @@ class AppointmentViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        params = self.request.query_params
         
         if self.request.user.role and self.request.user.role.name == 'Salesman':
             queryset = queryset.filter(assigned_to=self.request.user)
         
-        status_filter = self.request.query_params.get('status')
+        status_filter = params.get('status')
         if status_filter:
             queryset = queryset.filter(status=status_filter)
+
+        job_type = params.get('job_type')
+        if job_type:
+            queryset = queryset.filter(job_type=job_type)
         
-        assigned_to = self.request.query_params.get('assigned_to')
+        assigned_to = params.get('assigned_to')
         if assigned_to:
             queryset = queryset.filter(assigned_to_id=assigned_to)
         
-        date_from = self.request.query_params.get('date_from')
+        date_from = params.get('date_from')
         if date_from:
             queryset = queryset.filter(appointment_date__gte=date_from)
-        date_to = self.request.query_params.get('date_to')
+        date_to = params.get('date_to')
         if date_to:
             queryset = queryset.filter(appointment_date__lte=date_to)
         
-        customer = self.request.query_params.get('customer')
+        customer = params.get('customer')
         if customer:
             queryset = queryset.filter(customer_id=customer)
+
+        search = params.get('search', '')
+        if search:
+            queryset = queryset.filter(
+                Q(id__icontains=search) |
+                Q(title__icontains=search) |
+                Q(description__icontains=search) |
+                Q(customer__first_name__icontains=search) |
+                Q(customer__last_name__icontains=search) |
+                Q(customer__phone__icontains=search) |
+                Q(customer__email__icontains=search)
+            )
         
         return queryset.order_by('appointment_date', 'appointment_time')
     
@@ -81,9 +104,11 @@ class AppointmentViewSet(viewsets.ModelViewSet):
                 created_by=self.request.user
             )
         
+        # New appointments stay pending until scheduling
         appointment = serializer.save(
             customer=customer,
-            created_by=self.request.user
+            created_by=self.request.user,
+            status='pending',
         )
         
         location_data = {
@@ -96,13 +121,23 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             'location_status': data.get('location_status', 'not_set')
         }
         AppointmentLocation.objects.create(**location_data)
+
+        # If created already assigned, treat that as scheduling
+        if appointment.assigned_to_id:
+            mark_appointment_scheduled(appointment)
+            appointment.refresh_from_db()
+            serializer.instance = appointment
         
         return appointment
         
     def perform_update(self, serializer):
-        """Custom update logic"""
+        appointment = self.get_object()
+        old_date = appointment.appointment_date
+        old_time = appointment.appointment_time
+        old_assigned = appointment.assigned_to_id
+
         appointment = serializer.save()
-        # Handle location update if provided
+
         data = self.request.data
         if hasattr(appointment, 'location'):
             location = appointment.location
@@ -116,7 +151,23 @@ class AppointmentViewSet(viewsets.ModelViewSet):
                 location.coordinates = data.get('location_coordinates', location.coordinates)
             if 'location_instructions' in data:
                 location.additional_instructions = data.get('location_instructions', location.additional_instructions)
-            location.save()    
+            location.save()
+
+        if appointment.status == 'cancelled':
+            return
+
+        date_changed = (
+            appointment.appointment_date != old_date
+            or appointment.appointment_time != old_time
+        )
+        if date_changed:
+            mark_appointment_rescheduled(appointment)
+            return
+
+        # Assigning a salesman schedules a pending appointment
+        if appointment.assigned_to_id and appointment.assigned_to_id != old_assigned:
+            mark_appointment_scheduled(appointment)
+
     @action(detail=True, methods=['patch'], url_path='status')
     def update_status(self, request, pk=None):
         appointment = self.get_object()
@@ -125,6 +176,11 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             return Response({
                 'error': 'You can only update status for appointments assigned to you.'
             }, status=status.HTTP_403_FORBIDDEN)
+
+        if appointment.status == 'cancelled' and request.data.get('status') != 'cancelled':
+            return Response({
+                'error': 'Cancelled appointments cannot change status.'
+            }, status=status.HTTP_400_BAD_REQUEST)
         
         serializer = AppointmentStatusUpdateSerializer(data=request.data)
         if not serializer.is_valid():
@@ -132,18 +188,37 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         
         data = serializer.validated_data
         new_status = data['status']
-        
+
+        # quoted is set automatically when a quotation is created
+        if new_status == 'quoted':
+            return Response({
+                'error': 'quoted is set automatically when a quotation is created for this appointment.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
         if new_status == 'cancelled':
-            appointment.cancellation_reason = data.get('cancellation_reason', 'No reason provided')
-            appointment.cancelled_at = timezone.now()
-            appointment.cancelled_by = request.user
-        else:
+            mark_appointment_cancelled(
+                appointment,
+                reason=data.get('cancellation_reason', 'No reason provided'),
+                user=request.user,
+            )
+        elif new_status == 'scheduled':
             appointment.cancellation_reason = ''
             appointment.cancelled_at = None
             appointment.cancelled_by = None
-        
-        appointment.status = new_status
-        appointment.save()
+            appointment.status = 'scheduled'
+            appointment.save()
+        elif new_status == 'rescheduled':
+            appointment.cancellation_reason = ''
+            appointment.cancelled_at = None
+            appointment.cancelled_by = None
+            appointment.status = 'rescheduled'
+            appointment.save()
+        elif new_status == 'pending':
+            appointment.cancellation_reason = ''
+            appointment.cancelled_at = None
+            appointment.cancelled_by = None
+            appointment.status = 'pending'
+            appointment.save()
         
         detail_serializer = AppointmentDetailSerializer(appointment)
         return Response(detail_serializer.data)
@@ -151,13 +226,20 @@ class AppointmentViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['patch'], url_path='assign')
     def assign_salesman(self, request, pk=None):
         appointment = self.get_object()
+
+        if appointment.status == 'cancelled':
+            return Response({
+                'error': 'Cannot assign a cancelled appointment.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
         serializer = AppointmentAssignSerializer(data=request.data)
         
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         
         appointment.assigned_to = serializer.validated_data['assigned_to']
-        appointment.save()
+        appointment.save(update_fields=['assigned_to', 'updated_at'])
+        mark_appointment_scheduled(appointment)
         
         detail_serializer = AppointmentDetailSerializer(appointment)
         return Response(detail_serializer.data)
@@ -170,8 +252,11 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         if status_filter:
             queryset = queryset.filter(status=status_filter)
         
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = AppointmentListSerializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
         serializer = AppointmentListSerializer(queryset, many=True)
-        # Return list directly since we're not using pagination
         return Response(serializer.data)
     
     @action(detail=False, methods=['get'], url_path='stats')
@@ -191,13 +276,18 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             'today': queryset.filter(appointment_date=timezone.now().date()).count(),
             'upcoming': queryset.filter(
                 appointment_date__gte=timezone.now().date(),
-                status__in=['pending', 'scheduled', 'in_progress']
+                status__in=['pending', 'scheduled', 'rescheduled']
             ).count()
         })
     
     @action(detail=True, methods=['post'], url_path='reschedule')
     def reschedule(self, request, pk=None):
         appointment = self.get_object()
+
+        if appointment.status == 'cancelled':
+            return Response({
+                'error': 'Cannot reschedule a cancelled appointment.'
+            }, status=status.HTTP_400_BAD_REQUEST)
         
         new_date = request.data.get('appointment_date')
         new_time = request.data.get('appointment_time')
@@ -212,20 +302,19 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         appointment.appointment_time = new_time
         if new_end_time:
             appointment.end_time = new_end_time
-        
-        appointment.status = 'rescheduled'
         appointment.save()
+        mark_appointment_rescheduled(appointment)
         
         detail_serializer = AppointmentDetailSerializer(appointment)
         return Response(detail_serializer.data)
     
     def destroy(self, request, *args, **kwargs):
         appointment = self.get_object()
-        appointment.status = 'cancelled'
-        appointment.cancelled_at = timezone.now()
-        appointment.cancelled_by = request.user
-        appointment.cancellation_reason = 'Deleted by user'
-        appointment.save()
+        mark_appointment_cancelled(
+            appointment,
+            reason='Deleted by user',
+            user=request.user,
+        )
         
         return Response({
             'message': f'Appointment {appointment.id} has been cancelled.',

@@ -6,7 +6,8 @@ from django.db.models import Q, Sum, Count
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from datetime import datetime, timedelta
-from .models import Quotation, QuotationArea, QuotationSurface,SurfaceSpec  
+from orders.services import ensure_order_and_invoice_for_accepted_quotation
+from .models import Quotation, QuotationArea, QuotationSurface, SurfaceSpec
 from .serializers import (
     QuotationListSerializer,
     QuotationDetailSerializer,
@@ -38,7 +39,7 @@ class QuotationViewSet(viewsets.ModelViewSet):
     """
     permission_classes = [IsAuthenticated]
     queryset = Quotation.objects.select_related(
-        'customer', 'appointment', 'work_type', 'prepared_by'
+        'customer', 'appointment', 'appointment__assigned_to', 'work_type', 'prepared_by'
     ).all()
     
     def get_serializer_class(self):
@@ -51,44 +52,48 @@ class QuotationViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        params = self.request.query_params
         
-        # Filter by status
-        status_filter = self.request.query_params.get('status')
+        status_filter = params.get('status')
         if status_filter:
             queryset = queryset.filter(status=status_filter)
         
-        # Filter by customer
-        customer = self.request.query_params.get('customer')
+        customer = params.get('customer')
         if customer:
             queryset = queryset.filter(customer_id=customer)
+
+        appointment = params.get('appointment')
+        if appointment:
+            queryset = queryset.filter(appointment_id=appointment)
         
-        # Filter by work type
-        work_type = self.request.query_params.get('work_type')
+        work_type = params.get('work_type')
         if work_type:
             queryset = queryset.filter(work_type_id=work_type)
+
+        prepared_by = params.get('prepared_by')
+        if prepared_by:
+            queryset = queryset.filter(prepared_by_id=prepared_by)
         
-        # Filter by date range
-        date_from = self.request.query_params.get('date_from')
+        date_from = params.get('date_from')
         if date_from:
             queryset = queryset.filter(issued_date__gte=date_from)
-        date_to = self.request.query_params.get('date_to')
+        date_to = params.get('date_to')
         if date_to:
             queryset = queryset.filter(issued_date__lte=date_to)
         
-        # Filter by quote type
-        quote_type = self.request.query_params.get('quote_type')
+        quote_type = params.get('quote_type')
         if quote_type:
             queryset = queryset.filter(quote_type=quote_type)
         
-        # Search
-        search = self.request.query_params.get('search', '')
+        search = params.get('search', '')
         if search:
             queryset = queryset.filter(
                 Q(id__icontains=search) |
                 Q(customer__first_name__icontains=search) |
                 Q(customer__last_name__icontains=search) |
                 Q(customer__phone__icontains=search) |
-                Q(customer__email__icontains=search)
+                Q(customer__email__icontains=search) |
+                Q(customer__company_name__icontains=search)
             )
         
         return queryset.order_by('-issued_date')
@@ -138,6 +143,9 @@ class QuotationViewSet(viewsets.ModelViewSet):
         
         quotation.status = new_status
         quotation.save()
+
+        if new_status == 'accepted':
+            ensure_order_and_invoice_for_accepted_quotation(quotation)
         
         detail_serializer = QuotationDetailSerializer(quotation)
         return Response(detail_serializer.data)
@@ -171,6 +179,7 @@ class QuotationViewSet(viewsets.ModelViewSet):
             quote_type=original.quote_type,
             work_type=original.work_type,
             discount_percentage=original.discount_percentage,
+            show_price_breakdown=original.show_price_breakdown,
             valid_until=timezone.now().date() + timedelta(days=30),
             prepared_by=request.user
         )
@@ -209,6 +218,11 @@ class QuotationViewSet(viewsets.ModelViewSet):
                         motor_control_type=spec.motor_control_type,
                         motor_type=spec.motor_type,
                         motor_price_per_unit=spec.motor_price_per_unit,
+                        motor_quantity=spec.motor_quantity,
+                        motor_pricing_unit=spec.motor_pricing_unit,
+                        selected_charge_ids=spec.selected_charge_ids,
+                        charge_lines=spec.charge_lines,
+                        price_overrides=spec.price_overrides,
                         smart_integration=spec.smart_integration,
                         alexa_quantity=spec.alexa_quantity,
                         alexa_unit_price=spec.alexa_unit_price,
@@ -221,6 +235,9 @@ class QuotationViewSet(viewsets.ModelViewSet):
         
         # Recalculate totals
         new_quotation.recalc_totals()
+        if new_quotation.appointment_id:
+            from appointments.services import mark_appointment_quoted
+            mark_appointment_quoted(new_quotation.appointment)
         
         detail_serializer = QuotationDetailSerializer(new_quotation)
         return Response(detail_serializer.data, status=status.HTTP_201_CREATED)
@@ -253,7 +270,7 @@ class QuotationViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['patch'], url_path='accept')
     def accept_quotation(self, request, pk=None):
         """
-        Mark quotation as accepted.
+        Mark quotation as accepted and create Order + Invoice.
         PATCH /api/quotations/{id}/accept/
         """
         quotation = self.get_object()
@@ -266,9 +283,14 @@ class QuotationViewSet(viewsets.ModelViewSet):
         quotation.status = 'accepted'
         quotation.accepted_date = timezone.now()
         quotation.save()
+
+        order, invoice, _, _ = ensure_order_and_invoice_for_accepted_quotation(quotation)
         
         detail_serializer = QuotationDetailSerializer(quotation)
-        return Response(detail_serializer.data)
+        data = detail_serializer.data
+        data['order_id'] = order.id
+        data['invoice_id'] = invoice.id
+        return Response(data)
     
     @action(detail=True, methods=['patch'], url_path='cancel')
     def cancel_quotation(self, request, pk=None):

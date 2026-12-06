@@ -126,8 +126,8 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['title'], 'Window Measurement')
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['title'], 'Window Measurement')
     
     def test_list_appointments_as_salesman(self):
         """Test salesman can only see their appointments"""
@@ -136,7 +136,7 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     def test_salesman_cannot_see_others_appointments(self):
         """Test salesman cannot see appointments assigned to others"""
@@ -158,9 +158,9 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         # Should only see their own appointment
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         # assigned_to_username returns email since that's the USERNAME_FIELD
-        self.assertEqual(response.data[0]['assigned_to_username'], 'salesman@example.com')
+        self.assertEqual(response.data['results'][0]['assigned_to_username'], 'salesman@example.com')
     
     # ----- Create Tests -----
     def test_create_appointment_with_new_customer(self):
@@ -190,6 +190,7 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.post(url, data)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['title'], 'Installation Consultation')
+        self.assertEqual(response.data['status'], 'pending')
         # The customer field might be a nested object or just an ID
         # Check if customer is a dict or int
         if isinstance(response.data['customer'], dict):
@@ -339,25 +340,26 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         self.assertEqual(self.appointment.location.full_address, 'New Address')
     
     # ----- Status Update Tests -----
-    def test_update_appointment_status_to_in_progress(self):
-        """Test updating appointment status to in_progress"""
+    def test_update_appointment_status_to_scheduled(self):
+        """Test updating appointment status to scheduled"""
+        self.appointment.status = 'pending'
+        self.appointment.save()
         self.authenticate_salesman()
         url = reverse('appointment-update-status', kwargs={'pk': self.appointment.id})
-        data = {'status': 'in_progress'}
+        data = {'status': 'scheduled'}
         
         response = self.client.patch(url, data)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data['status'], 'in_progress')
+        self.assertEqual(response.data['status'], 'scheduled')
     
-    def test_update_appointment_status_to_completed(self):
-        """Test updating appointment status to completed"""
+    def test_cannot_manually_set_quoted_status(self):
+        """quoted is automatic from quotation create"""
         self.authenticate_salesman()
         url = reverse('appointment-update-status', kwargs={'pk': self.appointment.id})
-        data = {'status': 'completed'}
+        data = {'status': 'quoted'}
         
         response = self.client.patch(url, data)
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data['status'], 'completed')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
     
     def test_update_appointment_status_to_cancelled(self):
         """Test cancelling appointment with reason"""
@@ -401,7 +403,7 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         
         self.authenticate_salesman()
         url = reverse('appointment-update-status', kwargs={'pk': other_appointment.id})
-        data = {'status': 'in_progress'}
+        data = {'status': 'scheduled'}
         
         response = self.client.patch(url, data)
         # The view should return 403, but if the user doesn't have permission
@@ -411,7 +413,9 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
     
     # ----- Assignment Tests -----
     def test_assign_salesman_to_appointment(self):
-        """Test assigning a salesman to appointment"""
+        """Assigning schedules a pending appointment"""
+        self.appointment.status = 'pending'
+        self.appointment.save()
         self.authenticate_admin()
         url = reverse('appointment-assign-salesman', kwargs={'pk': self.appointment.id})
         data = {'assigned_to': self.salesman2.id}
@@ -420,6 +424,7 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['assigned_to'], self.salesman2.id)
         self.assertEqual(response.data['assigned_to_name'], 'Sarah Smith')
+        self.assertEqual(response.data['status'], 'scheduled')
     
     def test_assign_non_salesman_user(self):
         """Test assigning non-salesman user to appointment"""
@@ -439,9 +444,9 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         # assigned_to_username returns email since that's the USERNAME_FIELD
-        self.assertEqual(response.data[0]['assigned_to_username'], 'salesman@example.com')
+        self.assertEqual(response.data['results'][0]['assigned_to_username'], 'salesman@example.com')
     
     def test_my_appointments_with_status_filter(self):
         """Test my appointments with status filter"""
@@ -452,7 +457,7 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
             appointment_date=datetime.now().date() + timedelta(days=5),
             appointment_time='14:00:00',
             job_type='installation',
-            status='completed',
+            status='quoted',
             assigned_to=self.salesman,
             created_by=self.admin
         )
@@ -463,12 +468,12 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         # Filter by scheduled
         response = self.client.get(url, {'status': 'scheduled'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
         
-        # Filter by completed
-        response = self.client.get(url, {'status': 'completed'})
+        # Filter by quoted
+        response = self.client.get(url, {'status': 'quoted'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
     
     def test_my_appointments_empty(self):
         """Test my appointments when none assigned"""
@@ -477,7 +482,7 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 0)
+        self.assertEqual(len(response.data['results']), 0)
     
     # ----- Stats Tests -----
     def test_appointment_stats(self):

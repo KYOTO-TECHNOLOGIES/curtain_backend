@@ -27,5 +27,7 @@ class ActivitiesApiTests(APITestCase):
         response = self.client.get(reverse("activity-log-list"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.json()), 1)
-        self.assertEqual(response.json()[0]["action"], "created")
+        payload = response.json()
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(len(payload["results"]), 1)
+        self.assertEqual(payload["results"][0]["action"], "created")

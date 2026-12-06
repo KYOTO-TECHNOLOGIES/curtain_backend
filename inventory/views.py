@@ -70,6 +70,10 @@ class InventoryItemViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='low-stock')
     def low_stock(self, request):
         items = self.get_queryset().filter(quantity_on_hand__lte=F('reorder_level'), is_active=True)
+        page = self.paginate_queryset(items)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
         serializer = self.get_serializer(items, many=True)
         return Response(serializer.data)
 
@@ -135,12 +139,30 @@ class StockMovementViewSet(
 
     def get_queryset(self):
         qs = super().get_queryset()
-        item = self.request.query_params.get('item')
+        params = self.request.query_params
+
+        item = params.get('item')
         if item:
             qs = qs.filter(item_id=item)
-        movement_type = self.request.query_params.get('movement_type')
+        movement_type = params.get('movement_type')
         if movement_type:
             qs = qs.filter(movement_type=movement_type)
+
+        date_from = params.get('date_from')
+        if date_from:
+            qs = qs.filter(created_at__date__gte=date_from)
+        date_to = params.get('date_to')
+        if date_to:
+            qs = qs.filter(created_at__date__lte=date_to)
+
+        search = params.get('search', '')
+        if search:
+            qs = qs.filter(
+                Q(reference__icontains=search) |
+                Q(notes__icontains=search) |
+                Q(item__sku__icontains=search) |
+                Q(item__name__icontains=search)
+            )
         return qs
 
     def create(self, request, *args, **kwargs):
@@ -158,12 +180,33 @@ class ReorderRequestViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        status_param = self.request.query_params.get('status')
+        params = self.request.query_params
+
+        status_param = params.get('status')
         if status_param:
             qs = qs.filter(status=status_param)
-        item = self.request.query_params.get('item')
+        item = params.get('item')
         if item:
             qs = qs.filter(item_id=item)
+        supplier = params.get('supplier')
+        if supplier:
+            qs = qs.filter(supplier_id=supplier)
+
+        date_from = params.get('date_from')
+        if date_from:
+            qs = qs.filter(created_at__date__gte=date_from)
+        date_to = params.get('date_to')
+        if date_to:
+            qs = qs.filter(created_at__date__lte=date_to)
+
+        search = params.get('search', '')
+        if search:
+            qs = qs.filter(
+                Q(notes__icontains=search) |
+                Q(item__sku__icontains=search) |
+                Q(item__name__icontains=search) |
+                Q(supplier__name__icontains=search)
+            )
         return qs
 
     @action(detail=True, methods=['patch'], url_path='status')

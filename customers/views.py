@@ -17,16 +17,35 @@ class CustomerViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
-        
-        search = self.request.query_params.get('search', '')
+        params = self.request.query_params
+
+        search = params.get('search', '')
         if search:
             queryset = queryset.filter(
                 Q(first_name__icontains=search) |
                 Q(last_name__icontains=search) |
                 Q(phone__icontains=search) |
-                Q(email__icontains=search)
+                Q(email__icontains=search) |
+                Q(company_name__icontains=search) |
+                Q(city__icontains=search)
             )
-        
+
+        city = params.get('city')
+        if city:
+            queryset = queryset.filter(city__iexact=city)
+
+        country = params.get('country')
+        if country:
+            queryset = queryset.filter(country__iexact=country)
+
+        is_active = params.get('is_active')
+        if is_active is not None:
+            queryset = queryset.filter(is_active=is_active.lower() in ('1', 'true', 'yes'))
+
+        created_by = params.get('created_by')
+        if created_by:
+            queryset = queryset.filter(created_by_id=created_by)
+
         return queryset
     
     @action(detail=False, methods=['get'], url_path='lookup')

@@ -70,9 +70,9 @@ class CustomerAPITestCase(APITestCase, TestHelperMixin):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        # The response is a list, not a paginated object
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['first_name'], 'John')
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['first_name'], 'John')
     
     def test_create_customer(self):
         """Test creating a new customer"""
@@ -161,11 +161,11 @@ class CustomerAPITestCase(APITestCase, TestHelperMixin):
         # Search by first name
         response = self.client.get(url, {'search': 'John'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['first_name'], 'John')
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['first_name'], 'John')
         
         # Search by last name
         response = self.client.get(url, {'search': 'Wonder'})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['first_name'], 'Alice')
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertEqual(response.data['results'][0]['first_name'], 'Alice')

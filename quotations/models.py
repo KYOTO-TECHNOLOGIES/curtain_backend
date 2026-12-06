@@ -2,6 +2,7 @@ from django.db import models
 from django.conf import settings
 from django.core.validators import MinValueValidator, MaxValueValidator
 from decimal import Decimal
+from .pricing import money
 
 
 class Quotation(models.Model):
@@ -22,6 +23,7 @@ class Quotation(models.Model):
     appointment = models.ForeignKey('appointments.Appointment', on_delete=models.SET_NULL, null=True, related_name='quotations')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='draft')
     quote_type = models.CharField(max_length=10, choices=QUOTE_TYPE_CHOICES, default='b2c')
+    show_price_breakdown = models.BooleanField(default=True)
     work_type = models.ForeignKey('catalog.WorkType', on_delete=models.PROTECT, related_name='quotations')
 
     subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0'))
@@ -58,11 +60,11 @@ class Quotation(models.Model):
                 if hasattr(surface, 'spec'):
                     total_raw += surface.spec.line_item_total or Decimal('0')
         
-        self.subtotal = total_raw
-        self.discount_amount = (self.subtotal * self.discount_percentage) / Decimal('100')
+        self.subtotal = money(total_raw)
+        self.discount_amount = money((self.subtotal * self.discount_percentage) / Decimal('100'))
         net = self.subtotal - self.discount_amount
-        self.vat = net * Decimal('0.05')
-        self.total = net + self.vat
+        self.vat = money(net * Decimal('0.05'))
+        self.total = money(net + self.vat)
         self.save(update_fields=['subtotal', 'discount_amount', 'vat', 'total'])
 
     def __str__(self):
@@ -110,14 +112,9 @@ class QuotationSurface(models.Model):
     sort_order = models.PositiveSmallIntegerField(default=0)
 
     def save(self, *args, **kwargs):
-        work_type = self.area.quotation.work_type
         width = Decimal(str(self.width_cm or 0))
         height = Decimal(str(self.height_cm or 0))
-        
-        if work_type.pricing_unit == 'm':
-            self.calculated_area_m2 = width / Decimal('100')
-        else:
-            self.calculated_area_m2 = (width / Decimal('100')) * (height / Decimal('100'))
+        self.calculated_area_m2 = (width / Decimal('100')) * (height / Decimal('100'))
         super().save(*args, **kwargs)
 
     class Meta:
@@ -143,10 +140,20 @@ class SurfaceSpec(models.Model):
     motor_control_type = models.CharField(max_length=20, choices=[('manual', 'Manual'), ('motorized', 'Motorized')], default='manual')
     motor_type = models.ForeignKey('catalog.MotorType', on_delete=models.PROTECT, null=True, blank=True)
     motor_price_per_unit = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0'))
+    motor_quantity = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(9999)])
+    motor_pricing_unit = models.CharField(max_length=4, choices=[('m2', 'Per m²'), ('unit', 'Per motor')], default='m2')
     motor_charge_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0'))
 
     # Manual control charge
     manual_control_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0'))
+
+    # IDs of ChargeTemplate rows selected for this surface. The templates stay
+    # authoritative for names, units and prices.
+    selected_charge_ids = models.JSONField(default=list, blank=True)
+    # Template metadata and calculated amounts are snapshots; only quantity is input.
+    charge_lines = models.JSONField(default=list, blank=True)
+    # Optional B2B rates: fabric, motor, alexa/pelmet (legacy), charge:<template id>.
+    price_overrides = models.JSONField(default=dict, blank=True)
 
     # Smart/Alexa
     smart_integration = models.BooleanField(default=False)
@@ -168,59 +175,76 @@ class SurfaceSpec(models.Model):
     line_item_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0'))
 
     def save(self, *args, **kwargs):
-        """Calculate totals before saving"""
+        """Calculate each monetary line once, using the same units as the builder."""
         surface = self.surface
-        area = surface.calculated_area_m2 or Decimal('0')
-        
-        # Ensure all values are Decimal
-        unit_price = Decimal(str(self.unit_price_per_m2 or 0))
-        motor_price = Decimal(str(self.motor_price_per_unit or 0))
-        manual_control = Decimal(str(self.manual_control_total or 0))
-        alexa_unit = Decimal(str(self.alexa_unit_price or 0))
-        alexa_qty = Decimal(str(self.alexa_quantity or 0))
-        pelmet_price = Decimal(str(self.pelmet_price_per_metre or 0))
-        pelmet_width = Decimal(str(self.pelmet_width_cm or 0))
-        addon = Decimal(str(self.addon_amount or 0))
-        
-        # Fabric total
-        self.fabric_total = area * unit_price
-        
-        # Motor charges
-        if self.motor_control_type == 'motorized' and self.motor_type:
-            self.motor_price_per_unit = Decimal(str(self.motor_type.price_per_m2))
-            self.motor_charge_total = area * self.motor_price_per_unit
+        quotation = surface.area.quotation
+        area_m2 = Decimal(str(surface.width_cm)) * Decimal(str(surface.height_cm)) / Decimal('10000')
+        width_m = Decimal(str(surface.width_cm)) / Decimal('100')
+        fabric_quantity = width_m if quotation.work_type.pricing_unit == 'm' else area_m2
+        self.price_overrides = self.price_overrides if quotation.quote_type == 'b2b' else {}
+
+        def rate(key, default):
+            return money(self.price_overrides.get(key, default))
+
+        catalog_price = self.catalog_item.price_per_unit if self.catalog_item_id else self.unit_price_per_m2
+        self.unit_price_per_m2 = rate('fabric', catalog_price)
+        self.fabric_total = money(fabric_quantity * self.unit_price_per_m2)
+        motor_price = self.motor_type.price_per_m2 if self.motor_type_id else self.motor_price_per_unit
+        self.motor_price_per_unit = rate('motor', motor_price)
+        motor_measure = Decimal('1') if self.motor_pricing_unit == 'unit' else area_m2
+        self.motor_charge_total = money(motor_measure * self.motor_price_per_unit * self.motor_quantity) if self.motor_control_type == 'motorized' and self.motor_type_id else Decimal('0.00')
+
+        selected_ids = {int(value) for value in self.selected_charge_ids or []}
+        previous_lines = {int(line['id']): line for line in self.charge_lines or []}
+        charges = list(quotation.work_type.charges.filter(id__in=selected_ids)) if selected_ids else []
+        self.selected_charge_ids = [charge.id for charge in charges]
+        control_kind = 'motorized' if self.motor_control_type == 'motorized' else 'manual'
+        lines = []
+        for charge in charges:
+            if charge.kind in ('manual', 'motorized') and charge.kind != control_kind:
+                continue
+            if charge.kind == 'alexa' and not self.smart_integration:
+                continue
+            if charge.kind == 'pelmet' and not self.pelmet_enabled:
+                continue
+            quantity = int(previous_lines.get(charge.id, {}).get('quantity', 1))
+            price = rate(f'charge:{charge.id}', charge.price)
+            if charge.kind == 'alexa':
+                quantity = self.alexa_quantity
+                billable = Decimal(str(quantity))
+                self.alexa_unit_price = price
+            elif charge.kind == 'pelmet':
+                quantity = 1
+                billable = Decimal(str(self.pelmet_width_cm)) / Decimal('100')
+                self.pelmet_price_per_metre = price
+            else:
+                measure = area_m2 if charge.unit == 'm2' else width_m if charge.unit == 'm' else Decimal('1')
+                billable = measure * quantity
+            lines.append({
+                'id': charge.id, 'name': charge.name, 'kind': charge.kind,
+                'unit': charge.unit, 'price': str(price), 'quantity': quantity,
+                'billable_quantity': str(billable), 'total': str(money(billable * price)),
+            })
+
+        def line_total(kind):
+            return sum((Decimal(line['total']) for line in lines if line['kind'] == kind), Decimal('0.00'))
+
+        # Keep rates on legacy quotations that predate template selections.
+        if selected_ids or previous_lines:
+            self.manual_control_total = line_total(control_kind)
+            self.alexa_total = line_total('alexa')
+            self.pelmet_total = line_total('pelmet')
+            self.addon_amount = line_total('other')
+            self.addon_label = ', '.join(line['name'] for line in lines if line['kind'] == 'other')[:100]
         else:
-            self.motor_charge_total = Decimal('0')
-        
-        # Manual control total
-        if self.motor_control_type == 'manual':
-            # Keep existing value or set to 0
-            self.manual_control_total = manual_control
-        else:
-            self.manual_control_total = Decimal('0')
-        
-        # Alexa total
-        self.alexa_total = alexa_qty * alexa_unit
-        
-        # Pelmet total
-        if self.pelmet_enabled and pelmet_width > 0:
-            self.pelmet_total = (pelmet_width / Decimal('100')) * pelmet_price
-        else:
-            self.pelmet_total = Decimal('0')
-        
-        # Add-on amount
-        self.addon_amount = addon
-        
-        # Line item total
-        self.line_item_total = (
-            self.fabric_total + 
-            self.motor_charge_total + 
-            self.manual_control_total +
-            self.alexa_total + 
-            self.pelmet_total + 
-            self.addon_amount
-        )
-        
+            self.manual_control_total = money(self.manual_control_total) if control_kind == 'manual' else Decimal('0.00')
+            self.alexa_unit_price = rate('alexa', self.alexa_unit_price)
+            self.pelmet_price_per_metre = rate('pelmet', self.pelmet_price_per_metre)
+            self.alexa_total = money(Decimal(str(self.alexa_quantity)) * self.alexa_unit_price) if self.smart_integration else Decimal('0.00')
+            self.pelmet_total = money(Decimal(str(self.pelmet_width_cm)) / Decimal('100') * self.pelmet_price_per_metre) if self.pelmet_enabled else Decimal('0.00')
+            self.addon_amount = money(self.addon_amount)
+        self.charge_lines = lines
+        self.line_item_total = money(self.fabric_total + self.motor_charge_total + self.manual_control_total + self.alexa_total + self.pelmet_total + self.addon_amount)
         super().save(*args, **kwargs)
 
     class Meta:

@@ -1,6 +1,8 @@
 from django.conf import settings
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
+from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -133,10 +135,38 @@ class ChangePasswordView(APIView):
 
 class UserListCreateView(APIView):
     permission_classes = [IsAdminUser]
+    pagination_class = LimitOffsetPagination
 
     def get(self, request):
         users = User.objects.select_related("role").all()
-        return Response(UserSerializer(users, many=True).data)
+        params = request.query_params
+
+        search = params.get("search", "")
+        if search:
+            users = users.filter(
+                Q(email__icontains=search) |
+                Q(full_name__icontains=search)
+            )
+
+        role = params.get("role")
+        if role:
+            if str(role).isdigit():
+                users = users.filter(role_id=role)
+            else:
+                users = users.filter(role__name__iexact=role)
+
+        is_active = params.get("is_active")
+        if is_active is not None:
+            users = users.filter(is_active=is_active.lower() in ("1", "true", "yes"))
+
+        is_staff = params.get("is_staff")
+        if is_staff is not None:
+            users = users.filter(is_staff=is_staff.lower() in ("1", "true", "yes"))
+
+        paginator = self.pagination_class()
+        page = paginator.paginate_queryset(users, request, view=self)
+        serializer = UserSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
         serializer = UserCreateSerializer(data=request.data)
