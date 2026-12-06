@@ -55,7 +55,7 @@ class FabricTypeViewSet(viewsets.ModelViewSet):
 
 
 class ModelViewSet(viewsets.ModelViewSet):
-    queryset = Model.objects.select_related("fabric_type", "fabric_type__work_type").all()
+    queryset = Model.objects.select_related("work_type", "fabric_type", "fabric_type__work_type").all()
     serializer_class = ModelSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
     pagination_class = None
@@ -68,19 +68,19 @@ class ModelViewSet(viewsets.ModelViewSet):
             qs = qs.filter(fabric_type_id=fabric_type)
         work_type = params.get('work_type')
         if work_type:
-            qs = qs.filter(fabric_type__work_type_id=work_type)
+            qs = qs.filter(Q(work_type_id=work_type) | Q(work_type__isnull=True, fabric_type__work_type_id=work_type))
         search = params.get('search', '')
         if search:
             qs = qs.filter(
                 Q(name__icontains=search) |
-                Q(fabric_type__name__icontains=search)
+                Q(work_type__name__icontains=search)
             )
         return qs
 
 
 class CatalogItemViewSet(viewsets.ModelViewSet):
     queryset = CatalogItem.objects.select_related(
-        "model", "model__fabric_type", "model__fabric_type__work_type"
+        "model", "model__work_type", "model__fabric_type", "model__fabric_type__work_type"
     ).all()
     serializer_class = CatalogItemSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
@@ -97,7 +97,7 @@ class CatalogItemViewSet(viewsets.ModelViewSet):
             qs = qs.filter(model__fabric_type_id=fabric_type)
         work_type = params.get('work_type')
         if work_type:
-            qs = qs.filter(model__fabric_type__work_type_id=work_type)
+            qs = qs.filter(Q(model__work_type_id=work_type) | Q(model__work_type__isnull=True, model__fabric_type__work_type_id=work_type))
         search = params.get('search', '')
         if search:
             qs = qs.filter(

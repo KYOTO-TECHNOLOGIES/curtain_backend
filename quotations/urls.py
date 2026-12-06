@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views
+from .fabrics import FabricPhotoViewSet
 
 router = DefaultRouter()
 router.register(r'', views.QuotationViewSet, basename='quotation')
@@ -16,5 +17,7 @@ router.register(r'', views.QuotationViewSet, basename='quotation')
 # /api/quotations/stats/ - GET
 
 urlpatterns = [
+    path('fabric-photos/', FabricPhotoViewSet.as_view({'post': 'create'}), name='fabric-photo-list'),
+    path('fabric-photos/<uuid:pk>/', FabricPhotoViewSet.as_view({'get': 'retrieve', 'delete': 'destroy'}), name='fabric-photo-detail'),
     path('', include(router.urls)),
 ]

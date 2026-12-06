@@ -1,6 +1,7 @@
 """Rules for which global motors and charges a work type includes."""
 
 from .models import CatalogItem, FabricType, Model, normalize_features
+from django.db.models import Q
 
 
 def _as_int(value):
@@ -45,13 +46,13 @@ def iter_surface_inclusion_errors(work_type, areas_data):
             ).exists():
                 yield f"{label}: choose a fabric included in work type '{work_type.name}'."
             if model_id and not Model.objects.filter(
-                id=model_id, fabric_type_id=fabric_id
+                Q(work_type=work_type) | Q(work_type__isnull=True, fabric_type__work_type=work_type), id=model_id
             ).exists():
-                yield f"{label}: choose a model included in the selected fabric."
+                yield f"{label}: choose a style included in the selected scope of work."
             if item_id and not CatalogItem.objects.filter(
                 id=item_id, model_id=model_id
             ).exists():
-                yield f"{label}: choose a catalog item included in the selected model."
+                yield f"{label}: choose an option included in the selected style."
 
             motor_id = _as_int(spec.get("motor_type"))
             control = spec.get("motor_control_type") or "manual"

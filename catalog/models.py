@@ -76,15 +76,28 @@ class FabricType(models.Model):
 
 
 class Model(models.Model):
-    fabric_type = models.ForeignKey(FabricType, on_delete=models.CASCADE, related_name='models')
+    work_type = models.ForeignKey(WorkType, on_delete=models.CASCADE, related_name='styles', null=True, blank=True)
+    fabric_type = models.ForeignKey(FabricType, on_delete=models.SET_NULL, related_name='models', null=True, blank=True)
     name = models.CharField(max_length=50)
+
+    @property
+    def scope_id(self):
+        return self.work_type_id or (self.fabric_type.work_type_id if self.fabric_type_id else None)
+
+    def save(self, *args, **kwargs):
+        if not self.work_type_id and self.fabric_type_id:
+            self.work_type_id = self.fabric_type.work_type_id
+        # Keep older clients working while the current catalogue uses the direct scope relation.
+        if self.work_type_id and not self.fabric_type_id:
+            self.fabric_type, _ = FabricType.objects.get_or_create(work_type_id=self.work_type_id, name=self.work_type.name)
+        super().save(*args, **kwargs)
 
     class Meta:
         db_table = 'catalog_models'
         unique_together = [['fabric_type', 'name']]
 
     def __str__(self):
-        return f"{self.fabric_type.name} - {self.name}"
+        return self.name
 
 
 class CatalogItem(models.Model):

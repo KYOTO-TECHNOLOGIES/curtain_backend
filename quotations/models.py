@@ -3,6 +3,8 @@ from django.conf import settings
 from django.core.validators import MinValueValidator, MaxValueValidator
 from decimal import Decimal
 from .pricing import money
+from .storage import fabric_photo_storage
+import uuid
 
 
 class Quotation(models.Model):
@@ -128,6 +130,29 @@ class QuotationSurface(models.Model):
 
     def __str__(self):
         return f"{self.area.display_name} - {self.surface_name}"
+
+
+class FabricPhoto(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    image = models.ImageField(storage=fabric_photo_storage, upload_to='fabric_photos/%Y/%m/')
+    mime_type = models.CharField(max_length=32)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class SurfaceFabric(models.Model):
+    spec = models.ForeignKey('SurfaceSpec', on_delete=models.CASCADE, related_name='fabrics')
+    code = models.CharField(max_length=200, blank=True)
+    name = models.CharField(max_length=200, blank=True)
+    photo = models.ForeignKey(FabricPhoto, on_delete=models.PROTECT, null=True, blank=True, related_name='fabrics')
+    sort_order = models.PositiveSmallIntegerField(default=0, validators=[MaxValueValidator(2)])
+
+    class Meta:
+        ordering = ['sort_order', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['spec', 'sort_order'], name='unique_surface_fabric_position'),
+            models.CheckConstraint(condition=models.Q(sort_order__gte=0, sort_order__lte=2), name='surface_fabric_position_zero_to_two'),
+        ]
 
 
 class SurfaceSpec(models.Model):

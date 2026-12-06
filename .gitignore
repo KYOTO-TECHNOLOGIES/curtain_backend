@@ -77,6 +77,7 @@ htmlcov/
 .cache/
 .tools/
 .deployed-revision
+.private_uploads/
 test_db.sqlite3
 
 # Environment variables

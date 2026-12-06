@@ -19,8 +19,9 @@ class FabricTypeAdmin(admin.ModelAdmin):
 
 @admin.register(Model)
 class ModelAdmin(admin.ModelAdmin):
-    list_display = ("name", "fabric_type")
-    list_filter = ("fabric_type__work_type",)
+    list_display = ("name", "work_type")
+    list_filter = ("work_type",)
+    exclude = ('fabric_type',)
     search_fields = ("name",)
 
 

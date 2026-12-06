@@ -1,7 +1,8 @@
 from rest_framework import serializers
 from django.db import transaction
 from decimal import Decimal
-from .models import Quotation, QuotationArea, QuotationSurface, SurfaceSpec
+from .models import Quotation, QuotationArea, QuotationSurface, SurfaceSpec, SurfaceFabric, FabricPhoto
+from .fabrics import SurfaceFabricSerializer, SurfaceFabricInputSerializer
 from customers.models import Customer
 from appointments.models import Appointment
 from catalog.models import WorkType, FabricType, Model as CatalogModel, CatalogItem, MotorType
@@ -9,6 +10,13 @@ from users.access import ensure_customer_access, is_salesman
 
 
 class SurfaceSpecSerializer(serializers.ModelSerializer):
+    fabrics = serializers.SerializerMethodField()
+
+    def get_fabrics(self, obj):
+        fabrics = SurfaceFabricSerializer(obj.fabrics.all(), many=True, context=self.context).data
+        if not fabrics and obj.fabric_code:
+            return [{'code': obj.fabric_code, 'name': '', 'photo': None, 'photo_url': None, 'sort_order': 0}]
+        return fabrics
     fabric_type_name = serializers.SerializerMethodField()
     model_name = serializers.SerializerMethodField()
     catalog_item_name = serializers.SerializerMethodField()
@@ -22,7 +30,7 @@ class SurfaceSpecSerializer(serializers.ModelSerializer):
             'fabric_type', 'fabric_type_name',
             'model', 'model_name',
             'catalog_item', 'catalog_item_name',
-            'fabric_code',
+            'fabric_code', 'fabrics',
             'unit_price_per_m2',
             'fabric_total',
             'motor_control_type',
@@ -242,6 +250,7 @@ class ChargeLineInputSerializer(serializers.Serializer):
 
 
 class SurfaceSpecInputSerializer(serializers.ModelSerializer):
+    fabrics = SurfaceFabricInputSerializer(many=True, required=False, max_length=3)
     fabric_type = serializers.IntegerField(min_value=1, allow_null=True, required=False)
     model = serializers.IntegerField(min_value=1, allow_null=True, required=False)
     catalog_item = serializers.IntegerField(min_value=1, allow_null=True, required=False)
@@ -253,7 +262,7 @@ class SurfaceSpecInputSerializer(serializers.ModelSerializer):
     class Meta:
         model = SurfaceSpec
         fields = [
-            'fabric_type', 'model', 'catalog_item', 'fabric_code', 'unit_price_per_m2',
+            'fabric_type', 'model', 'catalog_item', 'fabric_code', 'fabrics', 'unit_price_per_m2',
             'motor_control_type', 'motor_type', 'motor_price_per_unit', 'motor_quantity',
             'motor_pricing_unit', 'selected_charge_ids', 'charge_lines', 'price_overrides',
             'smart_integration', 'alexa_quantity', 'alexa_unit_price', 'pelmet_enabled',
@@ -267,6 +276,8 @@ class SurfaceSpecInputSerializer(serializers.ModelSerializer):
         return {key: str(rate) for key, rate in value.items()}
 
     def validate(self, data):
+        if 'fabrics' in data:
+            data['fabric_code'] = data['fabrics'][0].get('code', '') if data['fabrics'] else ''
         for field in ('motor_price_per_unit', 'alexa_unit_price', 'pelmet_width_cm', 'pelmet_price_per_metre', 'addon_amount'):
             if data.get(field, 0) < 0:
                 raise serializers.ValidationError({field: 'Must be zero or greater.'})
@@ -340,10 +351,17 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
             })
         work_type = data.get('work_type') or getattr(self.instance, 'work_type', None)
         previous_scopes = {}
-        if self.instance and work_type and work_type.pk == self.instance.work_type_id:
-            for area in self.instance.areas.prefetch_related('surfaces__work_type'):
+        previous_fabrics = {}
+        if self.instance:
+            for area in self.instance.areas.prefetch_related('surfaces__work_type', 'surfaces__spec__fabrics__photo'):
                 for surface in area.surfaces.all():
-                    previous_scopes[(area.display_name, surface.surface_name)] = surface.effective_work_type
+                    if work_type and work_type.pk == self.instance.work_type_id:
+                        previous_scopes[(area.display_name, surface.surface_name)] = surface.effective_work_type
+                    if hasattr(surface, 'spec'):
+                        previous_fabrics[(area.display_name, surface.surface_name)] = [
+                            {'code': fabric.code, 'name': fabric.name, 'photo': fabric.photo}
+                            for fabric in surface.spec.fabrics.all()
+                        ]
         if work_type is not None and isinstance(data.get('areas_data'), list):
             for area in data['areas_data']:
                 for surface in area.get('surfaces', []):
@@ -351,6 +369,12 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
                     surface['work_type'] = scope
                     included = set(scope.charges.values_list('id', flat=True))
                     spec = surface.get('spec', {})
+                    if 'fabrics' not in spec:
+                        old_fabrics = previous_fabrics.get((area.get('display_name'), surface.get('surface_name')))
+                        if old_fabrics:
+                            spec['fabrics'] = old_fabrics
+                            if 'fabric_code' in spec:
+                                spec['fabrics'][0]['code'] = spec['fabric_code']
                     spec.setdefault('selected_charge_ids', [line['id'] for line in spec.get('charge_lines', [])])
                     line_ids = {line['id'] for line in spec.get('charge_lines', [])}
                     override_ids = {int(key[7:]) for key in spec.get('price_overrides', {}) if key.startswith('charge:')}
@@ -398,6 +422,23 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
             'addon_label': spec_data.get('addon_label', ''),
             'addon_amount': spec_data.get('addon_amount', 0),
         }
+
+    @classmethod
+    def _create_surface_spec(cls, surface, spec_data):
+        spec = SurfaceSpec.objects.create(surface=surface, **cls._surface_spec_data(spec_data))
+        fabrics = spec_data.get('fabrics')
+        if fabrics is None:
+            fabrics = [{'code': spec.fabric_code, 'name': ''}] if spec.fabric_code else []
+        for index, fabric in enumerate(fabrics):
+            photo = fabric.get('photo')
+            if photo:
+                try:
+                    photo = FabricPhoto.objects.select_for_update().get(pk=photo.pk)
+                except FabricPhoto.DoesNotExist:
+                    raise serializers.ValidationError({'fabrics': 'This photo is no longer available. Upload it again.'})
+            SurfaceFabric.objects.create(spec=spec, code=fabric.get('code', ''), name=fabric.get('name', ''),
+                                         photo=photo, sort_order=index)
+        return spec
     
     @transaction.atomic
     def create(self, validated_data):
@@ -434,10 +475,7 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
                 
                 spec_data = surface_data.get('spec', {})
                 if spec_data:
-                    SurfaceSpec.objects.create(
-                        surface=surface,
-                        **self._surface_spec_data(spec_data),
-                    )
+                    self._create_surface_spec(surface, spec_data)
         
         quotation.recalc_totals()
         if quotation.appointment_id:
@@ -481,10 +519,7 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
                     
                     spec_data = surface_data.get('spec', {})
                     if spec_data:
-                        SurfaceSpec.objects.create(
-                            surface=surface,
-                            **self._surface_spec_data(spec_data),
-                        )
+                        self._create_surface_spec(surface, spec_data)
         
         if areas_data is None and ('quote_type' in validated_data or 'work_type' in validated_data):
             for area in instance.areas.all():
