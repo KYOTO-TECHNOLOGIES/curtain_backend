@@ -75,6 +75,9 @@ htmlcov/
 *.tmp
 *.temp
 .cache/
+.tools/
+.deployed-revision
+test_db.sqlite3
 
 # Environment variables
 .env.local

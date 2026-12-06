@@ -8,6 +8,7 @@ from django.shortcuts import get_object_or_404
 from datetime import datetime, timedelta
 from orders.services import ensure_order_and_invoice_for_accepted_quotation
 from .models import Quotation, QuotationArea, QuotationSurface, SurfaceSpec
+from users.access import is_salesman, quotation_access, accessible_customers
 from .serializers import (
     QuotationListSerializer,
     QuotationDetailSerializer,
@@ -52,6 +53,8 @@ class QuotationViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        if is_salesman(self.request.user):
+            queryset = queryset.filter(quotation_access(self.request.user))
         params = self.request.query_params
         
         status_filter = params.get('status')
@@ -68,7 +71,7 @@ class QuotationViewSet(viewsets.ModelViewSet):
         
         work_type = params.get('work_type')
         if work_type:
-            queryset = queryset.filter(work_type_id=work_type)
+            queryset = queryset.filter(Q(work_type_id=work_type) | Q(areas__surfaces__work_type_id=work_type)).distinct()
 
         prepared_by = params.get('prepared_by')
         if prepared_by:
@@ -152,96 +155,29 @@ class QuotationViewSet(viewsets.ModelViewSet):
     
     @action(detail=True, methods=['post'], url_path='duplicate')
     def duplicate(self, request, pk=None):
-        """
-        Duplicate an existing quotation.
-        POST /api/quotations/{id}/duplicate/
-        """
+        """Create a customer quotation using the same validation as the builder."""
+        from .serializers import QuotationAreaSerializer
+
         original = self.get_object()
-        
-        # Get customer ID from request or use original
-        customer_id = request.data.get('customer')
-        if customer_id:
-            try:
-                from customers.models import Customer
-                customer = Customer.objects.get(id=customer_id)
-            except Customer.DoesNotExist:
-                return Response({
-                    'error': 'Customer not found.'
-                }, status=status.HTTP_404_NOT_FOUND)
-        else:
-            customer = original.customer
-        
-        # Create new quotation
-        new_quotation = Quotation.objects.create(
-            customer=customer,
-            appointment=original.appointment,
-            status=request.data.get('status', 'draft'),
-            quote_type=original.quote_type,
-            work_type=original.work_type,
-            discount_percentage=original.discount_percentage,
-            show_price_breakdown=original.show_price_breakdown,
-            valid_until=timezone.now().date() + timedelta(days=30),
-            prepared_by=request.user
-        )
-        
-        # Duplicate areas and surfaces
-        for area in original.areas.all():
-            new_area = QuotationArea.objects.create(
-                quotation=new_quotation,
-                area_type=area.area_type,
-                display_name=area.display_name,
-                sort_order=area.sort_order
-            )
-            
-            for surface in area.surfaces.all():
-                new_surface = QuotationSurface.objects.create(
-                    area=new_area,
-                    surface_name=surface.surface_name,
-                    surface_type=surface.surface_type,
-                    width_cm=surface.width_cm,
-                    height_cm=surface.height_cm,
-                    opening_direction=surface.opening_direction,
-                    special_requirements=surface.special_requirements,
-                    sort_order=surface.sort_order
-                )
-                
-                # Duplicate spec if exists
-                if hasattr(surface, 'spec'):
-                    spec = surface.spec
-                    SurfaceSpec.objects.create(
-                        surface=new_surface,
-                        fabric_type=spec.fabric_type,
-                        model=spec.model,
-                        catalog_item=spec.catalog_item,
-                        fabric_code=spec.fabric_code,
-                        unit_price_per_m2=spec.unit_price_per_m2,
-                        motor_control_type=spec.motor_control_type,
-                        motor_type=spec.motor_type,
-                        motor_price_per_unit=spec.motor_price_per_unit,
-                        motor_quantity=spec.motor_quantity,
-                        motor_pricing_unit=spec.motor_pricing_unit,
-                        selected_charge_ids=spec.selected_charge_ids,
-                        charge_lines=spec.charge_lines,
-                        price_overrides=spec.price_overrides,
-                        smart_integration=spec.smart_integration,
-                        alexa_quantity=spec.alexa_quantity,
-                        alexa_unit_price=spec.alexa_unit_price,
-                        pelmet_enabled=spec.pelmet_enabled,
-                        pelmet_width_cm=spec.pelmet_width_cm,
-                        pelmet_price_per_metre=spec.pelmet_price_per_metre,
-                        addon_label=spec.addon_label,
-                        addon_amount=spec.addon_amount
-                    )
-        
-        # Recalculate totals
-        new_quotation.recalc_totals()
-        if new_quotation.appointment_id:
-            from appointments.services import mark_appointment_quoted
-            mark_appointment_quoted(new_quotation.appointment)
-        
-        detail_serializer = QuotationDetailSerializer(new_quotation)
-        return Response(detail_serializer.data, status=status.HTTP_201_CREATED)
-    
+        customer_id = request.data.get('customer', original.customer_id)
+        customer = get_object_or_404(accessible_customers(request.user), pk=customer_id)
+        payload = {
+            'customer': customer.pk,
+            'appointment': None,
+            'status': request.data.get('status', 'draft'),
+            'quote_type': original.quote_type,
+            'work_type': original.work_type_id,
+            'discount_percentage': original.discount_percentage,
+            'show_price_breakdown': original.show_price_breakdown,
+            'valid_until': (timezone.localdate() + timedelta(days=30)).isoformat(),
+            'areas_data': QuotationAreaSerializer(original.areas.all(), many=True).data,
+        }
+        serializer = QuotationCreateUpdateSerializer(data=payload, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        quotation = serializer.save()
+        return Response(QuotationDetailSerializer(quotation, context=self.get_serializer_context()).data,
+                        status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=['patch'], url_path='send')
     def send_quotation(self, request, pk=None):
         """

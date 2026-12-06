@@ -102,6 +102,7 @@ class QuotationSurface(models.Model):
     ]
 
     area = models.ForeignKey(QuotationArea, on_delete=models.CASCADE, related_name='surfaces')
+    work_type = models.ForeignKey('catalog.WorkType', on_delete=models.PROTECT, null=True, blank=True, related_name='quotation_surfaces')
     surface_name = models.CharField(max_length=100, default='Surface 01')
     surface_type = models.CharField(max_length=30, choices=SURFACE_TYPE_CHOICES)
     width_cm = models.DecimalField(max_digits=8, decimal_places=2, validators=[MinValueValidator(0)])
@@ -110,6 +111,10 @@ class QuotationSurface(models.Model):
     opening_direction = models.CharField(max_length=20, choices=OPENING_DIRECTION_CHOICES, default='one_way')
     special_requirements = models.TextField(blank=True)
     sort_order = models.PositiveSmallIntegerField(default=0)
+
+    @property
+    def effective_work_type(self):
+        return self.work_type or self.area.quotation.work_type
 
     def save(self, *args, **kwargs):
         width = Decimal(str(self.width_cm or 0))
@@ -178,9 +183,10 @@ class SurfaceSpec(models.Model):
         """Calculate each monetary line once, using the same units as the builder."""
         surface = self.surface
         quotation = surface.area.quotation
+        work_type = surface.effective_work_type
         area_m2 = Decimal(str(surface.width_cm)) * Decimal(str(surface.height_cm)) / Decimal('10000')
         width_m = Decimal(str(surface.width_cm)) / Decimal('100')
-        fabric_quantity = width_m if quotation.work_type.pricing_unit == 'm' else area_m2
+        fabric_quantity = width_m if work_type.pricing_unit == 'm' else area_m2
         self.price_overrides = self.price_overrides if quotation.quote_type == 'b2b' else {}
 
         def rate(key, default):
@@ -196,7 +202,7 @@ class SurfaceSpec(models.Model):
 
         selected_ids = {int(value) for value in self.selected_charge_ids or []}
         previous_lines = {int(line['id']): line for line in self.charge_lines or []}
-        charges = list(quotation.work_type.charges.filter(id__in=selected_ids)) if selected_ids else []
+        charges = list(work_type.charges.filter(id__in=selected_ids)) if selected_ids else []
         self.selected_charge_ids = [charge.id for charge in charges]
         control_kind = 'motorized' if self.motor_control_type == 'motorized' else 'manual'
         lines = []

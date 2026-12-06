@@ -1,6 +1,7 @@
 from django.db.models import Q
 from rest_framework import viewsets
-from rest_framework.permissions import IsAuthenticatedOrReadOnly
+from rest_framework.permissions import IsAuthenticated
+from users.access import accessible_customers, is_salesman, quotation_access
 
 from .models import ActivityLog
 from .serializers import ActivityLogSerializer
@@ -9,10 +10,16 @@ from .serializers import ActivityLogSerializer
 class ActivityLogViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = ActivityLog.objects.select_related("user", "content_type").all()
     serializer_class = ActivityLogSerializer
-    permission_classes = [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if is_salesman(self.request.user):
+            from orders.models import Order
+            queryset = queryset.filter(
+                Q(content_type__app_label='customers', content_type__model='customer', object_id__in=accessible_customers(self.request.user).values('pk'))
+                | Q(content_type__app_label='orders', content_type__model='order', object_id__in=Order.objects.filter(quotation_access(self.request.user, 'quotation__')).values('pk'))
+            )
         params = self.request.query_params
 
         content_type = params.get("content_type")

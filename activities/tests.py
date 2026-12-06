@@ -24,6 +24,8 @@ class ActivitiesApiTests(APITestCase):
             user=user,
         )
 
+        self.client.force_authenticate(user)
+
         response = self.client.get(reverse("activity-log-list"))
 
         self.assertEqual(response.status_code, 200)

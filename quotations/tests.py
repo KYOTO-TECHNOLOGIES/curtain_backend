@@ -69,7 +69,7 @@ class TestHelperMixin:
         defaults = {
             'name': 'Curtain&Blinds',
             'pricing_unit': 'm2',
-            'features': {'motor': True, 'charges': True, 'images': True}
+            'features': {'motor': True, 'charges': True, 'images': True, 'draw': True, 'pelmet': True}
         }
         defaults.update(kwargs)
         return WorkType.objects.create(**defaults)
@@ -100,6 +100,7 @@ class TestHelperMixin:
             defaults={'price_per_m2': 180.00}
         )
         
+        work_type.motors.add(motor_type)
         return {
             'work_type': work_type,
             'fabric_type': fabric_type,
@@ -347,6 +348,8 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
     def test_create_quotation(self):
         """Test creating a new quotation marks appointment as quoted"""
         self.authenticate_admin()
+        self.quotation.status = 'cancelled'
+        self.quotation.save()
         url = reverse('quotation-list')
         
         catalog = self.create_catalog_data(self.work_type)
@@ -412,6 +415,8 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
     def test_create_quotation_without_areas(self):
         """Test creating quotation without areas"""
         self.authenticate_admin()
+        self.quotation.status = 'cancelled'
+        self.quotation.save()
         url = reverse('quotation-list')
         
         data = {
@@ -770,6 +775,8 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
     
     def test_salesman_can_view_quotations(self):
         """Test salesman can view quotations"""
+        self.appointment.assigned_to = self.salesman
+        self.appointment.save()
         self.authenticate_salesman()
         url = reverse('quotation-list')
         response = self.client.get(url)
@@ -780,6 +787,10 @@ class QuotationAPITestCase(APITestCase, TestHelperMixin):
     def test_salesman_can_create_quotation(self):
         """Test salesman can create quotation"""
         self.authenticate_salesman()
+        self.quotation.status = 'cancelled'
+        self.quotation.save()
+        self.appointment.assigned_to = self.salesman
+        self.appointment.save()
         url = reverse('quotation-list')
         
         data = {

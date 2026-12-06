@@ -1,6 +1,6 @@
 """Rules for which global motors and charges a work type includes."""
 
-from .models import CatalogItem, FabricType, Model
+from .models import CatalogItem, FabricType, Model, normalize_features
 
 
 def _as_int(value):
@@ -22,7 +22,7 @@ def iter_surface_inclusion_errors(work_type, areas_data):
     if not isinstance(areas_data, list):
         return
 
-    features = work_type.features if isinstance(work_type.features, dict) else {}
+    features = normalize_features(work_type.features)
     included_motor_ids = set(work_type.motors.values_list("id", flat=True))
     included_charge_ids = set(work_type.charges.values_list("id", flat=True))
 
@@ -60,7 +60,7 @@ def iter_surface_inclusion_errors(work_type, areas_data):
                 yield (
                     f"{label}: motors are not included in work type '{work_type.name}'."
                 )
-            elif uses_motor and included_motor_ids and motor_id not in included_motor_ids:
+            elif uses_motor and motor_id not in included_motor_ids:
                 yield (
                     f"{label}: choose a motor that is included in work type '{work_type.name}'."
                 )
@@ -81,6 +81,14 @@ def iter_surface_inclusion_errors(work_type, areas_data):
                 yield (
                     f"{label}: choose charges included in work type '{work_type.name}'."
                 )
+            if selected_charge_ids:
+                for charge in work_type.charges.filter(id__in=selected_charge_ids):
+                    if charge.kind == 'pelmet' and not features.get('pelmet'):
+                        yield f'{label}: pelmet charges are not included in this scope of work.'
+                    elif charge.kind != 'pelmet' and not features.get('charges'):
+                        yield f'{label}: charges are not included in this scope of work.'
+            if (spec.get('addon_amount') or 0) and not features.get('charges'):
+                yield f'{label}: additional charges are not included in this scope of work.'
             if uses_charges and "charges" in features and not features.get("charges"):
                 yield (
                     f"{label}: control charges are not included in work type '{work_type.name}'."

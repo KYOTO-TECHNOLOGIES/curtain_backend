@@ -5,6 +5,7 @@ from .models import Quotation, QuotationArea, QuotationSurface, SurfaceSpec
 from customers.models import Customer
 from appointments.models import Appointment
 from catalog.models import WorkType, FabricType, Model as CatalogModel, CatalogItem, MotorType
+from users.access import ensure_customer_access, is_salesman
 
 
 class SurfaceSpecSerializer(serializers.ModelSerializer):
@@ -65,7 +66,7 @@ class SurfaceSpecSerializer(serializers.ModelSerializer):
         if obj.charge_lines:
             return obj.charge_lines
         selected = set(obj.selected_charge_ids or [])
-        work_type = obj.surface.area.quotation.work_type
+        work_type = obj.surface.effective_work_type
         return [
             {
                 'id': charge.id,
@@ -82,13 +83,14 @@ class SurfaceSpecSerializer(serializers.ModelSerializer):
 class QuotationSurfaceSerializer(serializers.ModelSerializer):
     spec = SurfaceSpecSerializer(read_only=True)
     area_name = serializers.SerializerMethodField()
+    work_type_name = serializers.CharField(source='effective_work_type.name', read_only=True)
     
     class Meta:
         model = QuotationSurface
         fields = [
             'id', 'area', 'area_name',
             'surface_name',
-            'surface_type',
+            'surface_type', 'work_type', 'work_type_name',
             'width_cm',
             'height_cm',
             'calculated_area_m2',
@@ -281,7 +283,7 @@ class QuotationSurfaceInputSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = QuotationSurface
-        fields = ['surface_name', 'surface_type', 'width_cm', 'height_cm', 'opening_direction', 'special_requirements', 'sort_order', 'spec']
+        fields = ['surface_name', 'surface_type', 'work_type', 'width_cm', 'height_cm', 'opening_direction', 'special_requirements', 'sort_order', 'spec']
 
 
 class QuotationAreaInputSerializer(serializers.ModelSerializer):
@@ -308,29 +310,58 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
             'areas'
         ]
         read_only_fields = ['id', 'issued_date', 'created_at', 'updated_at']
+
+    def _validate_appointment(self, data, lock=False):
+        user = self.context['request'].user
+        customer = data.get('customer', getattr(self.instance, 'customer', None))
+        ensure_customer_access(user, customer)
+        appointment = data.get('appointment', getattr(self.instance, 'appointment', None))
+        if appointment:
+            if lock:
+                appointment = Appointment.objects.select_for_update().get(pk=appointment.pk)
+            if is_salesman(user) and appointment.assigned_to_id != user.pk:
+                raise serializers.ValidationError({'appointment': 'Choose an appointment assigned to you.'})
+            if customer is None or appointment.customer_id != customer.pk:
+                raise serializers.ValidationError({'customer': 'The customer must match the selected appointment.'})
+            same_link = self.instance is not None and self.instance.appointment_id == appointment.pk
+            if appointment.status == 'cancelled' and not same_link:
+                raise serializers.ValidationError({'appointment': 'Cancelled appointments cannot receive quotations.'})
+            existing = appointment.quotations.exclude(status='cancelled')
+            if self.instance:
+                existing = existing.exclude(pk=self.instance.pk)
+            if existing.exists() and data.get('status', getattr(self.instance, 'status', 'draft')) != 'cancelled':
+                raise serializers.ValidationError({'appointment': 'An active quotation already exists for this appointment.'})
     
     def validate(self, data):
+        self._validate_appointment(data)
         if data.get('discount_percentage') and data['discount_percentage'] > 100:
             raise serializers.ValidationError({
                 'discount_percentage': 'Discount cannot exceed 100%.'
             })
         work_type = data.get('work_type') or getattr(self.instance, 'work_type', None)
+        previous_scopes = {}
+        if self.instance and work_type and work_type.pk == self.instance.work_type_id:
+            for area in self.instance.areas.prefetch_related('surfaces__work_type'):
+                for surface in area.surfaces.all():
+                    previous_scopes[(area.display_name, surface.surface_name)] = surface.effective_work_type
         if work_type is not None and isinstance(data.get('areas_data'), list):
-            included = set(work_type.charges.values_list('id', flat=True))
             for area in data['areas_data']:
                 for surface in area.get('surfaces', []):
+                    scope = surface.get('work_type') or previous_scopes.get((area.get('display_name'), surface.get('surface_name'))) or work_type
+                    surface['work_type'] = scope
+                    included = set(scope.charges.values_list('id', flat=True))
                     spec = surface.get('spec', {})
                     spec.setdefault('selected_charge_ids', [line['id'] for line in spec.get('charge_lines', [])])
                     line_ids = {line['id'] for line in spec.get('charge_lines', [])}
                     override_ids = {int(key[7:]) for key in spec.get('price_overrides', {}) if key.startswith('charge:')}
                     if (line_ids | override_ids) - included:
-                        raise serializers.ValidationError({'areas_data': 'Choose charges included in the selected work type.'})
+                        raise serializers.ValidationError({'areas_data': 'Choose charges included in the selected scope of work.'})
                     if line_ids - set(spec.get('selected_charge_ids', [])):
                         raise serializers.ValidationError({'areas_data': 'Quantities must belong to selected charges.'})
-            from catalog.features import iter_surface_inclusion_errors
-            inclusion_errors = list(iter_surface_inclusion_errors(work_type, data['areas_data']))
-            if inclusion_errors:
-                raise serializers.ValidationError({'areas_data': inclusion_errors})
+                    from catalog.features import iter_surface_inclusion_errors
+                    inclusion_errors = list(iter_surface_inclusion_errors(scope, [{'surfaces': [surface]}]))
+                    if inclusion_errors:
+                        raise serializers.ValidationError({'areas_data': inclusion_errors})
         quote_type = data.get('quote_type', getattr(self.instance, 'quote_type', 'b2c'))
         for area in data.get('areas_data', []):
             for surface in area.get('surfaces', []):
@@ -370,6 +401,7 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
     
     @transaction.atomic
     def create(self, validated_data):
+        self._validate_appointment(validated_data, lock=True)
         areas_data = validated_data.pop('areas_data', [])
         validated_data.pop('prepared_by', None)
         
@@ -390,6 +422,7 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
             for surface_data in surfaces_data:
                 surface = QuotationSurface.objects.create(
                     area=area,
+                    work_type=surface_data.get('work_type') or quotation.work_type,
                     surface_name=surface_data.get('surface_name', 'Surface 01'),
                     surface_type=surface_data.get('surface_type', 'window_curtain_path'),
                     width_cm=surface_data.get('width_cm', 0),
@@ -414,6 +447,7 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
     
     @transaction.atomic
     def update(self, instance, validated_data):
+        self._validate_appointment(validated_data, lock=True)
         areas_data = validated_data.pop('areas_data', None)
         validated_data.pop('prepared_by', None)
         for attr, value in validated_data.items():
@@ -435,6 +469,7 @@ class QuotationCreateUpdateSerializer(serializers.ModelSerializer):
                 for surface_data in surfaces_data:
                     surface = QuotationSurface.objects.create(
                         area=area,
+                        work_type=surface_data.get('work_type') or instance.work_type,
                         surface_name=surface_data.get('surface_name', 'Surface 01'),
                         surface_type=surface_data.get('surface_type', 'window_curtain_path'),
                         width_cm=surface_data.get('width_cm', 0),

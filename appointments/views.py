@@ -12,18 +12,33 @@ from .serializers import (
     AppointmentDetailSerializer,
     AppointmentCreateUpdateSerializer,
     AppointmentStatusUpdateSerializer,
-    AppointmentAssignSerializer
+    AppointmentAssignSerializer,
+    AppointmentRescheduleInputSerializer,
 )
 from .services import (
     mark_appointment_cancelled,
     mark_appointment_rescheduled,
     mark_appointment_scheduled,
+    record_reschedule,
 )
+from users.access import ensure_customer_access, is_salesman
 
 
 class AppointmentViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
-    queryset = Appointment.objects.select_related('customer', 'assigned_to', 'created_by').all()
+    queryset = Appointment.objects.select_related('customer', 'assigned_to', 'created_by').prefetch_related('quotations', 'reschedule_history__user').all()
+
+    def create(self, request, *args, **kwargs):
+        response = super().create(request, *args, **kwargs)
+        appointment = self.queryset.get(pk=response.data['id'])
+        response.data = AppointmentDetailSerializer(appointment, context=self.get_serializer_context()).data
+        return response
+
+    def update(self, request, *args, **kwargs):
+        response = super().update(request, *args, **kwargs)
+        appointment = self.queryset.get(pk=response.data['id'])
+        response.data = AppointmentDetailSerializer(appointment, context=self.get_serializer_context()).data
+        return response
     
     def get_serializer_class(self):
         if self.action == 'list':
@@ -37,7 +52,7 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         queryset = super().get_queryset()
         params = self.request.query_params
         
-        if self.request.user.role and self.request.user.role.name == 'Salesman':
+        if is_salesman(self.request.user):
             queryset = queryset.filter(assigned_to=self.request.user)
         
         status_filter = params.get('status')
@@ -81,15 +96,18 @@ class AppointmentViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         data = self.request.data
         
-        customer = None
+        customer = serializer.validated_data.get('customer_id')
         customer_phone = data.get('customer_phone')
         customer_email = data.get('customer_email')
         
-        if customer_phone:
+        if not customer and customer_phone:
             customer = Customer.objects.filter(phone=customer_phone).first()
         
         if not customer and customer_email:
             customer = Customer.objects.filter(email__iexact=customer_email).first()
+
+        if customer:
+            ensure_customer_access(self.request.user, customer)
         
         if not customer:
             customer = Customer.objects.create(
@@ -105,10 +123,12 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             )
         
         # New appointments stay pending until scheduling
+        assignment = {'assigned_to': self.request.user} if is_salesman(self.request.user) else {}
         appointment = serializer.save(
             customer=customer,
             created_by=self.request.user,
             status='pending',
+            **assignment,
         )
         
         location_data = {
@@ -130,11 +150,14 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         
         return appointment
         
+    @transaction.atomic
     def perform_update(self, serializer):
         appointment = self.get_object()
         old_date = appointment.appointment_date
         old_time = appointment.appointment_time
         old_assigned = appointment.assigned_to_id
+        old_end_time = appointment.end_time
+        old_status = appointment.status
 
         appointment = serializer.save()
 
@@ -154,14 +177,23 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             location.save()
 
         if appointment.status == 'cancelled':
+            if old_status != 'cancelled':
+                mark_appointment_cancelled(
+                    appointment, reason=serializer.validated_data.get('cancellation_reason', ''), user=self.request.user,
+                )
             return
 
         date_changed = (
             appointment.appointment_date != old_date
             or appointment.appointment_time != old_time
+            or appointment.end_time != old_end_time
         )
         if date_changed:
-            mark_appointment_rescheduled(appointment)
+            record_reschedule(
+                appointment, previous_date=old_date, previous_time=old_time, previous_end_time=old_end_time,
+                reason=(serializer.validated_data.get('reschedule_reason') or serializer.validated_data.get('reason') or '').strip(),
+                user=self.request.user,
+            )
             return
 
         # Assigning a salesman schedules a pending appointment
@@ -208,11 +240,7 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             appointment.status = 'scheduled'
             appointment.save()
         elif new_status == 'rescheduled':
-            appointment.cancellation_reason = ''
-            appointment.cancelled_at = None
-            appointment.cancelled_by = None
-            appointment.status = 'rescheduled'
-            appointment.save()
+            return Response({'error': 'Use reschedule with a new date/time and a reason.'}, status=status.HTTP_400_BAD_REQUEST)
         elif new_status == 'pending':
             appointment.cancellation_reason = ''
             appointment.cancelled_at = None
@@ -237,6 +265,9 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         
+        if is_salesman(request.user) and serializer.validated_data['assigned_to'] != request.user:
+            return Response({'error': 'Salesmen cannot reassign appointments to another user.'}, status=status.HTTP_403_FORBIDDEN)
+
         appointment.assigned_to = serializer.validated_data['assigned_to']
         appointment.save(update_fields=['assigned_to', 'updated_at'])
         mark_appointment_scheduled(appointment)
@@ -281,6 +312,7 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         })
     
     @action(detail=True, methods=['post'], url_path='reschedule')
+    @transaction.atomic
     def reschedule(self, request, pk=None):
         appointment = self.get_object()
 
@@ -289,23 +321,19 @@ class AppointmentViewSet(viewsets.ModelViewSet):
                 'error': 'Cannot reschedule a cancelled appointment.'
             }, status=status.HTTP_400_BAD_REQUEST)
         
-        new_date = request.data.get('appointment_date')
-        new_time = request.data.get('appointment_time')
-        new_end_time = request.data.get('end_time')
-        
-        if not new_date or not new_time:
-            return Response({
-                'error': 'appointment_date and appointment_time are required.'
-            }, status=status.HTTP_400_BAD_REQUEST)
-        
-        appointment.appointment_date = new_date
-        appointment.appointment_time = new_time
-        if new_end_time:
-            appointment.end_time = new_end_time
-        appointment.save()
-        mark_appointment_rescheduled(appointment)
-        
-        detail_serializer = AppointmentDetailSerializer(appointment)
+        input_serializer = AppointmentRescheduleInputSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        data = input_serializer.validated_data
+        if all(data.get(key, getattr(appointment, key)) == getattr(appointment, key)
+               for key in ('appointment_date', 'appointment_time', 'end_time')):
+            return Response({'error': 'Choose a new date or time when rescheduling.'}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AppointmentCreateUpdateSerializer(
+            appointment, data=data, partial=True, context=self.get_serializer_context(),
+        )
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        appointment.refresh_from_db()
+        detail_serializer = AppointmentDetailSerializer(appointment, context=self.get_serializer_context())
         return Response(detail_serializer.data)
     
     def destroy(self, request, *args, **kwargs):

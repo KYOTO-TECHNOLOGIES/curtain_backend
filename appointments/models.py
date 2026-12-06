@@ -88,3 +88,19 @@ class AppointmentLocation(models.Model):
 
     class Meta:
         db_table = 'appointment_locations'
+
+
+class AppointmentReschedule(models.Model):
+    appointment = models.ForeignKey(Appointment, on_delete=models.CASCADE, related_name='reschedule_history')
+    reason = models.TextField()
+    previous_date = models.DateField()
+    previous_time = models.TimeField()
+    previous_end_time = models.TimeField(null=True, blank=True)
+    new_date = models.DateField()
+    new_time = models.TimeField()
+    new_end_time = models.TimeField(null=True, blank=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']

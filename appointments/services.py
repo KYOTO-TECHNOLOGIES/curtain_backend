@@ -50,3 +50,15 @@ def mark_appointment_cancelled(appointment, *, reason='', user=None, save=True):
     if save:
         appointment.save()
     return appointment
+
+
+def record_reschedule(appointment, *, previous_date, previous_time, previous_end_time, reason, user):
+    from .models import AppointmentReschedule
+
+    mark_appointment_rescheduled(appointment)
+    return AppointmentReschedule.objects.create(
+        appointment=appointment, reason=reason,
+        previous_date=previous_date, previous_time=previous_time, previous_end_time=previous_end_time,
+        new_date=appointment.appointment_date, new_time=appointment.appointment_time,
+        new_end_time=appointment.end_time, user=user,
+    )

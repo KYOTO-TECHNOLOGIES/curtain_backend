@@ -507,7 +507,8 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         data = {
             'appointment_date': new_date,
             'appointment_time': '15:00:00',
-            'end_time': '16:00:00'
+            'end_time': '16:00:00',
+            'reschedule_reason': 'Customer requested another time'
         }
         
         response = self.client.post(url, data)
@@ -525,7 +526,7 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         
         response = self.client.post(url, data)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('error', response.data)
+        self.assertIn('appointment_date', response.data)
     
     def test_reschedule_appointment_missing_time(self):
         """Test rescheduling without time"""
@@ -535,4 +536,4 @@ class AppointmentAPITestCase(APITestCase, TestHelperMixin):
         
         response = self.client.post(url, data)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('error', response.data)
+        self.assertIn('appointment_time', response.data)

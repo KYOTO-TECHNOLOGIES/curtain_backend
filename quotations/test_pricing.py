@@ -162,6 +162,7 @@ class QuotationPricingTests(APITestCase):
         for discount, total in [('0', '2184.00'), ('100', '0.00')]:
             with self.subTest(discount=discount):
                 payload = deepcopy(self.payload)
+                payload['appointment'] = None
                 payload['discount_percentage'] = discount
                 payload['areas_data'][0]['surfaces'].append(deepcopy(payload['areas_data'][0]['surfaces'][0]))
                 data = self.create_quote(payload)

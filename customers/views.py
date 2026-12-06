@@ -5,6 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from django.db.models import Q
 from .models import Customer
 from .serializers import CustomerSerializer
+from users.access import accessible_customers, ensure_customer_access
 
 
 class CustomerViewSet(viewsets.ModelViewSet):
@@ -16,7 +17,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user)
     
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = accessible_customers(self.request.user).order_by('-created_at')
         params = self.request.query_params
 
         search = params.get('search', '')
@@ -65,6 +66,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
             customer = Customer.objects.filter(email__iexact=email).first()
         
         if customer:
+            ensure_customer_access(request.user, customer)
             serializer = self.get_serializer(customer)
             return Response({
                 'found': True,
@@ -88,6 +90,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
             customer = Customer.objects.filter(email__iexact=email).first()
         
         if customer:
+            ensure_customer_access(request.user, customer)
             serializer = self.get_serializer(customer)
             return Response({
                 'created': False,

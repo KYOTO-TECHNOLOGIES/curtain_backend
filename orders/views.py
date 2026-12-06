@@ -8,6 +8,7 @@ from django.shortcuts import get_object_or_404
 from datetime import timedelta
 from .models import Order, Invoice, Payment
 from quotations.models import Quotation
+from users.access import is_salesman, quotation_access, validate_sales_relations
 from .serializers import (
     OrderSerializer,
     OrderCreateSerializer,
@@ -23,7 +24,17 @@ from .serializers import (
 )
 
 
-class OrderViewSet(viewsets.ModelViewSet):
+class SalesWriteAccessMixin:
+    def perform_create(self, serializer):
+        validate_sales_relations(self.request.user, serializer.validated_data)
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        validate_sales_relations(self.request.user, serializer.validated_data)
+        super().perform_update(serializer)
+
+
+class OrderViewSet(SalesWriteAccessMixin, viewsets.ModelViewSet):
     """
     Order ViewSet with full CRUD operations and custom actions.
     
@@ -55,6 +66,8 @@ class OrderViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        if is_salesman(self.request.user):
+            queryset = queryset.filter(quotation_access(self.request.user, 'quotation__'))
         params = self.request.query_params
         
         status_filter = params.get('status')
@@ -207,7 +220,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_200_OK)
 
 
-class InvoiceViewSet(viewsets.ModelViewSet):
+class InvoiceViewSet(SalesWriteAccessMixin, viewsets.ModelViewSet):
     """
     Invoice ViewSet with full CRUD operations and custom actions.
     
@@ -240,6 +253,8 @@ class InvoiceViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        if is_salesman(self.request.user):
+            queryset = queryset.filter(quotation_access(self.request.user, 'order__quotation__'))
         params = self.request.query_params
         
         status_filter = params.get('status')
@@ -436,7 +451,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_200_OK)
 
 
-class PaymentViewSet(viewsets.ModelViewSet):
+class PaymentViewSet(SalesWriteAccessMixin, viewsets.ModelViewSet):
     """
     Payment ViewSet with CRUD operations.
     
@@ -459,6 +474,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = super().get_queryset()
+        if is_salesman(self.request.user):
+            queryset = queryset.filter(quotation_access(self.request.user, 'invoice__order__quotation__'))
         params = self.request.query_params
         
         invoice = params.get('invoice')
@@ -494,6 +511,7 @@ class PaymentViewSet(viewsets.ModelViewSet):
         return queryset.order_by('-payment_date')
     
     def perform_create(self, serializer):
+        validate_sales_relations(self.request.user, serializer.validated_data)
         serializer.save(created_by=self.request.user)
     
     def destroy(self, request, *args, **kwargs):

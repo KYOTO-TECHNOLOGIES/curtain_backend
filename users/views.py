@@ -3,14 +3,14 @@ from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.pagination import LimitOffsetPagination
-from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import AppPermission, Role, User
-from .permissions import IsAdminOrSelf
+from .permissions import IsAdminOrSelf, CanManageUsers
 from .serializers import (
     AppPermissionSerializer,
     ChangePasswordSerializer,
@@ -134,7 +134,7 @@ class ChangePasswordView(APIView):
 
 
 class UserListCreateView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [CanManageUsers]
     pagination_class = LimitOffsetPagination
 
     def get(self, request):
@@ -189,6 +189,10 @@ class UserDetailView(APIView):
     def patch(self, request, pk):
         user = self.get_object(pk)
         self.check_object_permissions(request, user)
+        if not CanManageUsers().has_permission(request, self) and any(
+            field in request.data for field in ('role', 'role_id', 'is_staff', 'is_superuser')
+        ):
+            return Response({'detail': 'Only administrators can change user roles or privileges.'}, status=status.HTTP_403_FORBIDDEN)
         serializer = UserSerializer(user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
@@ -202,7 +206,7 @@ class UserDetailView(APIView):
 
 
 class RoleListCreateView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [CanManageUsers]
 
     def get(self, request):
         roles = Role.objects.prefetch_related("permissions").all()
@@ -216,7 +220,7 @@ class RoleListCreateView(APIView):
 
 
 class RoleDetailView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [CanManageUsers]
 
     def get_object(self, pk):
         return get_object_or_404(Role.objects.prefetch_related("permissions"), pk=pk)
@@ -239,7 +243,7 @@ class RoleDetailView(APIView):
 
 
 class PermissionListCreateView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [CanManageUsers]
 
     def get(self, request):
         permissions = AppPermission.objects.all()
@@ -253,7 +257,7 @@ class PermissionListCreateView(APIView):
 
 
 class PermissionDetailView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [CanManageUsers]
 
     def get_object(self, pk):
         return get_object_or_404(AppPermission, pk=pk)
