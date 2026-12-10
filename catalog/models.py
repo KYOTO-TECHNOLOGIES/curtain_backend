@@ -116,8 +116,10 @@ class CatalogItem(models.Model):
 
 class MotorType(models.Model):
     """Global motor / control type. The price is shared by every work type that includes it."""
+    PRICING_UNIT_CHOICES = [('m2', 'Per m²'), ('flat', 'Flat per motor')]
     name = models.CharField(max_length=100, unique=True)
     price_per_m2 = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    pricing_unit = models.CharField(max_length=4, choices=PRICING_UNIT_CHOICES, default='m2')
 
     def __str__(self):
         return self.name

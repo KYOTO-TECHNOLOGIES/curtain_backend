@@ -278,6 +278,10 @@ class SurfaceSpecInputSerializer(serializers.ModelSerializer):
     def validate(self, data):
         if 'fabrics' in data:
             data['fabric_code'] = data['fabrics'][0].get('code', '') if data['fabrics'] else ''
+        if data.get('motor_type') and 'motor_pricing_unit' not in data:
+            unit = MotorType.objects.filter(pk=data['motor_type']).values_list('pricing_unit', flat=True).first()
+            if unit:
+                data['motor_pricing_unit'] = 'unit' if unit == 'flat' else 'm2'
         for field in ('motor_price_per_unit', 'alexa_unit_price', 'pelmet_width_cm', 'pelmet_price_per_metre', 'addon_amount'):
             if data.get(field, 0) < 0:
                 raise serializers.ValidationError({field: 'Must be zero or greater.'})

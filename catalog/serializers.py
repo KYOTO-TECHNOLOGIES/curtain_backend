@@ -29,7 +29,7 @@ UNIT_ALIASES = {
 class MotorTypeSerializer(serializers.ModelSerializer):
     class Meta:
         model = MotorType
-        fields = ["id", "name", "price_per_m2"]
+        fields = ["id", "name", "price_per_m2", "pricing_unit"]
         read_only_fields = ["id"]
 
 

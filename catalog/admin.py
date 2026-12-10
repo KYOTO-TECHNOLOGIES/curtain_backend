@@ -33,7 +33,8 @@ class CatalogItemAdmin(admin.ModelAdmin):
 
 @admin.register(MotorType)
 class MotorTypeAdmin(admin.ModelAdmin):
-    list_display = ("name", "price_per_m2")
+    list_display = ("name", "price_per_m2", "pricing_unit")
+    list_filter = ("pricing_unit",)
     search_fields = ("name",)
 
 

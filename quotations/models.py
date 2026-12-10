@@ -106,7 +106,8 @@ class QuotationSurface(models.Model):
     area = models.ForeignKey(QuotationArea, on_delete=models.CASCADE, related_name='surfaces')
     work_type = models.ForeignKey('catalog.WorkType', on_delete=models.PROTECT, null=True, blank=True, related_name='quotation_surfaces')
     surface_name = models.CharField(max_length=100, default='Surface 01')
-    surface_type = models.CharField(max_length=30, choices=SURFACE_TYPE_CHOICES)
+    # Legacy type codes remain valid alongside customer-entered descriptions.
+    surface_type = models.CharField(max_length=100)
     width_cm = models.DecimalField(max_digits=8, decimal_places=2, validators=[MinValueValidator(0)])
     height_cm = models.DecimalField(max_digits=8, decimal_places=2, validators=[MinValueValidator(0)])
     calculated_area_m2 = models.DecimalField(max_digits=10, decimal_places=4, default=Decimal('0'), editable=False)
