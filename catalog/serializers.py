@@ -1,3 +1,6 @@
+from hashlib import sha256
+
+from django.urls import reverse
 from rest_framework import serializers
 
 from .models import (
@@ -241,6 +244,16 @@ class CatalogItemSerializer(serializers.ModelSerializer):
     model_name = serializers.CharField(source="model.name", read_only=True)
     work_type = serializers.IntegerField(source='model.scope_id', read_only=True)
     work_type_name = serializers.CharField(source='model.work_type.name', read_only=True, default='')
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.image:
+            # Use the API proxy so images work on the frontend port as well.
+            version = sha256(instance.image.name.encode()).hexdigest()[:12]
+            url = f"{reverse('option-image', args=[instance.pk])}?v={version}"
+            request = self.context.get('request')
+            data['image'] = request.build_absolute_uri(url) if request else url
+        return data
 
     class Meta:
         model = CatalogItem

@@ -1,5 +1,7 @@
 from django.db.models import Q
+from django.http import FileResponse, Http404
 from rest_framework import viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticatedOrReadOnly
 
 from .models import WorkType, FabricType, Model, CatalogItem, MotorType, ChargeTemplate
@@ -85,6 +87,19 @@ class CatalogItemViewSet(viewsets.ModelViewSet):
     serializer_class = CatalogItemSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
     pagination_class = None
+
+    @action(detail=True, methods=['get'])
+    def image(self, request, pk=None):
+        photo = self.get_object().image
+        if not photo:
+            raise Http404('This option has no image.')
+        try:
+            stream = photo.open('rb')
+        except FileNotFoundError:
+            raise Http404('The option image is unavailable.')
+        return FileResponse(stream, filename=photo.name, headers={
+            'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
+        })
 
     def get_queryset(self):
         qs = super().get_queryset()
