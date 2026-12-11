@@ -58,6 +58,64 @@ class QuotationPricingTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         return response.data
 
+    def test_flat_scope_charges_once_per_surface_independent_of_dimensions(self):
+        self.work.pricing_unit = 'flat'
+        self.work.save(update_fields=['pricing_unit'])
+        payload = deepcopy(self.payload)
+        payload.update(appointment=None, quote_type='b2c', discount_percentage='0')
+        surface = payload['areas_data'][0]['surfaces'][0]
+        surface['spec'].update(motor_type=None, motor_control_type='manual', selected_charge_ids=[],
+                               charge_lines=[], smart_integration=False, alexa_quantity=0,
+                               pelmet_enabled=False, price_overrides={})
+        second = deepcopy(surface)
+        second.update(surface_name='Large sofa', width_cm=600, height_cm=700, sort_order=1)
+        payload['areas_data'][0]['surfaces'].append(second)
+        created = self.create_quote(payload)
+        self.assertEqual([row['spec']['fabric_total'] for row in created['areas'][0]['surfaces']], ['120.00', '120.00'])
+        self.assertEqual(created['subtotal'], '240.00')
+        self.assertEqual(created['total'], '252.00')
+        self.assertEqual(Decimal(created['areas'][0]['surfaces'][1]['calculated_area_m2']), Decimal('42'))
+        surface.update(width_cm=400, height_cm=800)
+        response = self.client.patch(reverse('quotation-detail', args=[created['id']]), payload, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        reopened = self.client.get(reverse('quotation-detail', args=[created['id']])).data
+        self.assertEqual(reopened['subtotal'], '240.00')
+        response = self.client.post(reverse('quotation-duplicate', args=[created['id']]), {}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['subtotal'], '240.00')
+
+    def test_flat_scope_b2b_rates_discount_and_other_charge_units(self):
+        self.work.pricing_unit = 'flat'
+        self.work.save(update_fields=['pricing_unit'])
+        created = self.create_quote()
+        spec = created['areas'][0]['surfaces'][0]['spec']
+        self.assertEqual(spec['fabric_total'], '90.00')
+        self.assertEqual(spec['motor_charge_total'], '200.00')
+        self.assertEqual(spec['alexa_total'], '80.00')
+        self.assertEqual(spec['pelmet_total'], '140.00')
+        self.assertEqual(spec['addon_amount'], '60.00')
+        self.assertEqual(created['subtotal'], '590.00')
+        self.assertEqual(created['discount_amount'], '59.00')
+        self.assertEqual(created['total'], '557.55')
+
+    def test_flat_scope_keeps_area_based_motors_and_charges(self):
+        self.work.pricing_unit = 'flat'
+        self.work.save(update_fields=['pricing_unit'])
+        area_charge = ChargeTemplate.objects.create(name='Area fitting', kind='other', unit='m2', price='5')
+        self.work.charges.add(area_charge)
+        payload = deepcopy(self.payload)
+        payload['areas_data'][0]['surfaces'][0]['spec'].update(
+            motor_pricing_unit='m2', motor_quantity=1, selected_charge_ids=[area_charge.pk],
+            charge_lines=[{'id': area_charge.pk, 'quantity': 2}], smart_integration=False,
+            alexa_quantity=0, pelmet_enabled=False, price_overrides={},
+        )
+        created = self.create_quote(payload)
+        spec = created['areas'][0]['surfaces'][0]['spec']
+        self.assertEqual(spec['fabric_total'], '120.00')
+        self.assertEqual(spec['motor_charge_total'], '1080.00')
+        self.assertEqual(spec['addon_amount'], '60.00')
+        self.assertEqual(created['subtotal'], '1260.00')
+
     def test_b2b_rates_quantities_discount_and_assignee_survive_reopening(self):
         data = self.create_quote()
         reopened = self.client.get(reverse('quotation-detail', args=[data['id']])).data

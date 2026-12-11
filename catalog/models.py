@@ -22,9 +22,10 @@ class WorkType(models.Model):
     PRICING_UNIT_CHOICES = [
         ('m2', 'Square Metre (m²)'),
         ('m', 'Running Metre (m)'),
+        ('flat', 'Flat per surface'),
     ]
     name = models.CharField(max_length=50, unique=True)
-    pricing_unit = models.CharField(max_length=2, choices=PRICING_UNIT_CHOICES, default='m2')
+    pricing_unit = models.CharField(max_length=4, choices=PRICING_UNIT_CHOICES, default='m2')
     features = models.JSONField(
         default=dict,
         blank=True,

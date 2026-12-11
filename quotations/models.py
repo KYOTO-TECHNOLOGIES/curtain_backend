@@ -212,7 +212,12 @@ class SurfaceSpec(models.Model):
         work_type = surface.effective_work_type
         area_m2 = Decimal(str(surface.width_cm)) * Decimal(str(surface.height_cm)) / Decimal('10000')
         width_m = Decimal(str(surface.width_cm)) / Decimal('100')
-        fabric_quantity = width_m if work_type.pricing_unit == 'm' else area_m2
+        if work_type.pricing_unit == 'flat':
+            fabric_quantity = Decimal('1')
+        elif work_type.pricing_unit == 'm':
+            fabric_quantity = width_m
+        else:
+            fabric_quantity = area_m2
         self.price_overrides = self.price_overrides if quotation.quote_type == 'b2b' else {}
 
         def rate(key, default):

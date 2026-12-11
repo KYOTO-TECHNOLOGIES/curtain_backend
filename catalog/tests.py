@@ -18,6 +18,25 @@ class CatalogApiTests(APITestCase):
         )
         self.client.force_authenticate(user=self.user)
 
+    def test_flat_scope_can_be_created_reopened_and_edited(self):
+        features = {'motor': False, 'charges': False, 'images': True, 'draw': False, 'pelmet': False}
+        response = self.client.post(reverse('work-type-list'), {
+            'name': 'Sofa', 'pricing_unit': 'flat', 'features': features,
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        scope_id = response.data['id']
+        detail = reverse('work-type-detail', args=[scope_id])
+        self.assertEqual(self.client.get(detail).data['pricing_unit'], 'flat')
+        self.assertEqual(self.client.get(detail).data['features'], features)
+        for unit in ('m', 'm2', 'flat'):
+            response = self.client.patch(detail, {'pricing_unit': unit}, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data['pricing_unit'], unit)
+            self.assertEqual(response.data['features'], features)
+        self.assertEqual(WorkType.objects.get(pk=scope_id).pricing_unit, 'flat')
+        response = self.client.patch(detail, {'pricing_unit': 'invalid'}, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+
     def test_work_types_list_endpoint(self):
         WorkType.objects.create(name="Roller", pricing_unit="m2")
 
