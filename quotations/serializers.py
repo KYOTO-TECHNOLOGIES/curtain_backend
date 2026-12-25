@@ -188,6 +188,8 @@ class QuotationDetailSerializer(QuotationAssigneeSerializer):
     customer_name = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
     customer_email = serializers.SerializerMethodField()
+    customer_company_name = serializers.CharField(source='customer.company_name', read_only=True, default='')
+    customer_address = serializers.SerializerMethodField()
     appointment_id = serializers.SerializerMethodField()
     work_type_name = serializers.SerializerMethodField()
     prepared_by_name = serializers.SerializerMethodField()
@@ -200,6 +202,7 @@ class QuotationDetailSerializer(QuotationAssigneeSerializer):
         model = Quotation
         fields = [
             'id', 'customer', 'customer_name', 'customer_phone', 'customer_email',
+            'customer_company_name', 'customer_address',
             'appointment', 'appointment_id', 'assigned_to', 'assigned_to_name',
             'status', 'quote_type', 'show_price_breakdown',
             'work_type', 'work_type_name',
@@ -222,6 +225,17 @@ class QuotationDetailSerializer(QuotationAssigneeSerializer):
     
     def get_customer_email(self, obj):
         return obj.customer.email if obj.customer else ''
+
+    def get_customer_address(self, obj):
+        if not obj.customer:
+            return ''
+        customer = obj.customer
+        locality = ', '.join(part.strip() for part in [
+            customer.city, customer.state, customer.postal_code, customer.country
+        ] if part and part.strip())
+        return '\n'.join(part.strip() for part in [
+            customer.address_line_1, customer.address_line_2, locality
+        ] if part and part.strip())
     
     def get_appointment_id(self, obj):
         return obj.appointment.id if obj.appointment else None
